@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">Media audio on supported arrows devices</string>
+    <string name="speaker_only">Dolby off on the built-in speaker</string>
+    <string name="vector_required">Enable Speaker Sound Tools in Vector and select Dolby Atmos Service.</string>
+    <string name="vector_connected">Vector connected</string>
+    <string name="dax_absent">This device has no compatible Dolby service.</string>
+    <string name="saving">Saving…</string>
+    <string name="save_failed">Could not save. Check the Vector connection.</string>
+</resources>

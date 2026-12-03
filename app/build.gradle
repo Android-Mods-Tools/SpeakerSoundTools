@@ -1,0 +1,21 @@
+plugins {
+    id 'com.android.application' version '9.5.1'
+}
+android {
+    namespace 'dev.ryuya.speakersoundtools'
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    defaultConfig {
+        applicationId 'dev.ryuya.speakersoundtools'
+        minSdk 36
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+}
+dependencies {
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'com.google.android.material:material:1.14.0'
+}
