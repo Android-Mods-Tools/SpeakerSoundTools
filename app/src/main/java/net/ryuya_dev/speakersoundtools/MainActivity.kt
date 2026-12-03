@@ -14,8 +14,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val settings = (application as SoundToolsApp)
-        val hasDax = runCatching {
-            packageManager.getApplicationInfo(DAX_PACKAGE, PackageManager.ApplicationInfoFlags.of(0L))
+        val hasDolbyUi = runCatching {
+            packageManager.getApplicationInfo(DOLBY_UI, PackageManager.ApplicationInfoFlags.of(0L))
         }.isSuccess
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         }
         val card = MaterialCardView(this).apply { addView(body) }
         root.addView(card)
-        val toggle = MaterialSwitch(this).apply { setText(R.string.speaker_only) }
+        val toggle = MaterialSwitch(this).apply { setText(R.string.allow_speaker_toggle) }
         body.addView(toggle)
         val status = text(R.string.vector_required, 14)
         body.addView(status)
@@ -41,10 +41,10 @@ class MainActivity : AppCompatActivity() {
         settings.state.observe(this) { state ->
             toggle.setOnCheckedChangeListener(null)
             toggle.isChecked = state.enabled
-            toggle.isEnabled = hasDax && state.connected && !state.saving
+            toggle.isEnabled = hasDolbyUi && state.connected && !state.saving
             toggle.setOnCheckedChangeListener { _, enabled -> settings.setEnabled(enabled) }
             status.setText(when {
-                !hasDax -> R.string.dax_absent
+                !hasDolbyUi -> R.string.dolby_ui_absent
                 state.failed -> R.string.save_failed
                 state.saving -> R.string.saving
                 state.connected -> R.string.vector_connected

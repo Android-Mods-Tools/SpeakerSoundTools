@@ -27,7 +27,7 @@ class SoundToolsApp : Application() {
                     state.value = State(false, false, saving = true)
                     worker.execute {
                         val options = runCatching { bound.getRemotePreferences(CONFIG) }
-                        val result = options.mapCatching { it.getBoolean(SPEAKER_OFF, false) }
+                        val result = options.mapCatching { it.getBoolean(ALLOW_SPEAKER_TOGGLE, false) }
                         main.post {
                             if (service === bound) state.value = State(result.isSuccess, result.getOrDefault(false), failed = result.isFailure)
                         }
@@ -53,7 +53,7 @@ class SoundToolsApp : Application() {
         state.value = previous.copy(enabled = enabled, saving = true, failed = false)
         worker.execute {
             val saved = runCatching {
-                bound.getRemotePreferences(CONFIG).edit().putBoolean(SPEAKER_OFF, enabled).commit()
+                bound.getRemotePreferences(CONFIG).edit().putBoolean(ALLOW_SPEAKER_TOGGLE, enabled).commit()
             }.getOrDefault(false)
             main.post {
                 if (service === bound) state.value = State(true, if (saved) enabled else previous.enabled, failed = !saved)
