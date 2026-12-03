@@ -1,4 +1,4 @@
-package dev.ryuya.speakersoundtools
+package net.ryuya_dev.speakersoundtools
 
 import android.content.pm.PackageManager
 import android.os.Bundle
