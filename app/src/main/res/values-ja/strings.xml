@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">Speaker Sound Tools</string>
-    <string name="subtitle">純正のDolby Atmos画面からオン・オフを切り替えます。</string>
+    <string name="subtitle">純正Dolby Atmosの設定を拡張します。</string>
     <string name="allow_speaker_toggle">本体スピーカーでDolbyの切り替えを許可</string>
+    <string name="show_advanced_profiles">カスタムプロファイルの選択を保持</string>
+    <string name="advanced_profiles_hint">内蔵スピーカーの初期設定を読み込む際に、選択中のカスタムを保持します。</string>
     <string name="vector_required">Vectorで本アプリを有効にし、Dolby Atmosの設定アプリをスコープに追加してください。</string>
     <string name="vector_connected">Vector接続済み</string>
     <string name="dolby_ui_absent">対応するDolby Atmosの設定アプリがありません。</string>

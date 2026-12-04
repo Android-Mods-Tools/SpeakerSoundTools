@@ -16,6 +16,8 @@ internal const val DOLBY_UI = "com.motorola.dolby.dolbyui"
 internal const val CONFIG = "speaker-dolby"
 // Retain the existing switch value when upgrading from speaker-only suppression.
 internal const val ALLOW_SPEAKER_TOGGLE = "speaker_off"
+internal const val SHOW_ADVANCED_PROFILES = "show_advanced_profiles"
+internal const val SHOW_ADVANCED_PROFILES_DEFAULT = true
 private const val DAX_SERVICE = "com.dolby.daxservice"
 private const val TAG = "SpeakerSoundTools"
 
@@ -89,6 +91,9 @@ class DaxHook : XposedModule() {
                     }
                     result
                 }
+            installProfileHooks(loader) {
+                preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
+            }
             uiLoader = loader
             Log.i(TAG, "Dolby speaker toggle hook ready")
             true
@@ -96,6 +101,52 @@ class DaxHook : XposedModule() {
             handles.forEach { handle -> runCatching { handle.unhook() } }
             Log.w(TAG, "Unsupported Dolby settings screen", it)
             false
+        }
+    }
+
+    private fun installProfileHooks(loader: ClassLoader, showProfiles: () -> Boolean) {
+        val handles = mutableListOf<HookHandle>()
+        runCatching {
+            val settings = loader.loadClass("$DOLBY_UI.DsPersistentSettings")
+            val blockMonoProfiles = settings.getDeclaredMethod("disableProfilesForMonoSpeakers", Context::class.java)
+            val debugMode = settings.getDeclaredMethod("isDevDebugModeActive", Context::class.java)
+            val presets = loader.loadClass("$DOLBY_UI.ui.settings.MotoFragProfilePresets")
+            val updateEditButtons = presets.getDeclaredMethod("onDebugModeChanged", Boolean::class.javaPrimitiveType)
+            val deviceRepository = loader.loadClass("$DOLBY_UI.core.repository.DeviceSettingsRepository")
+            val device = loader.loadClass("$DOLBY_UI.data.Device")
+            val restoreProfile = deviceRepository.getDeclaredMethod("getDefaultActiveProfile", device)
+            val restoringProfile = ThreadLocal<Boolean>()
+
+            handles += hook(blockMonoProfiles).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                if (showProfiles()) false else chain.proceed()
+            }
+            handles += hook(updateEditButtons).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                if (showProfiles() && chain.getArg(0) == false) {
+                    chain.proceed(arrayOf<Any?>(true))
+                } else {
+                    chain.proceed()
+                }
+            }
+            handles += hook(debugMode).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                if (restoringProfile.get() == true) true else chain.proceed()
+            }
+            handles += hook(restoreProfile).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                // The stock debug flag keeps Custom selected during route initialization.
+                if (!showProfiles() || restoringProfile.get() == true) {
+                    chain.proceed()
+                } else {
+                    restoringProfile.set(true)
+                    try {
+                        chain.proceed()
+                    } finally {
+                        restoringProfile.remove()
+                    }
+                }
+            }
+            Log.i(TAG, "Dolby advanced profile hooks ready")
+        }.onFailure {
+            handles.forEach { handle -> runCatching { handle.unhook() } }
+            Log.w(TAG, "Unsupported Dolby profile settings", it)
         }
     }
 }

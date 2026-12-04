@@ -34,15 +34,23 @@ class MainActivity : AppCompatActivity() {
         root.addView(card)
         val toggle = MaterialSwitch(this).apply { setText(R.string.allow_speaker_toggle) }
         body.addView(toggle)
+        val profiles = MaterialSwitch(this).apply { setText(R.string.show_advanced_profiles) }
+        body.addView(profiles)
+        body.addView(text(R.string.advanced_profiles_hint, 14).apply { setPadding(0, 0, 0, dp(8)) })
         val status = text(R.string.vector_required, 14)
         body.addView(status)
         setContentView(root)
 
         settings.state.observe(this) { state ->
+            val canEdit = hasDolbyUi && state.connected && !state.saving
             toggle.setOnCheckedChangeListener(null)
-            toggle.isChecked = state.enabled
-            toggle.isEnabled = hasDolbyUi && state.connected && !state.saving
-            toggle.setOnCheckedChangeListener { _, enabled -> settings.setEnabled(enabled) }
+            toggle.isChecked = state.allowSpeakerToggle
+            toggle.isEnabled = canEdit
+            toggle.setOnCheckedChangeListener { _, enabled -> settings.setSpeakerToggle(enabled) }
+            profiles.setOnCheckedChangeListener(null)
+            profiles.isChecked = state.showAdvancedProfiles
+            profiles.isEnabled = canEdit
+            profiles.setOnCheckedChangeListener { _, enabled -> settings.setAdvancedProfiles(enabled) }
             status.setText(when {
                 !hasDolbyUi -> R.string.dolby_ui_absent
                 state.failed -> R.string.save_failed

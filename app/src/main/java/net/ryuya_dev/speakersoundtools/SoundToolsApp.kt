@@ -10,9 +10,15 @@ import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.Executors
 
 class SoundToolsApp : Application() {
-    internal data class State(val connected: Boolean, val enabled: Boolean, val saving: Boolean = false, val failed: Boolean = false)
+    internal data class State(
+        val connected: Boolean = false,
+        val allowSpeakerToggle: Boolean = false,
+        val showAdvancedProfiles: Boolean = SHOW_ADVANCED_PROFILES_DEFAULT,
+        val saving: Boolean = false,
+        val failed: Boolean = false,
+    )
 
-    internal val state = MutableLiveData(State(false, false))
+    internal val state = MutableLiveData(State())
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var service: XposedService? = null
@@ -24,12 +30,18 @@ class SoundToolsApp : Application() {
             override fun onServiceBind(bound: XposedService) {
                 main.post {
                     service = bound
-                    state.value = State(false, false, saving = true)
+                    state.value = State(saving = true)
                     worker.execute {
-                        val options = runCatching { bound.getRemotePreferences(CONFIG) }
-                        val result = options.mapCatching { it.getBoolean(ALLOW_SPEAKER_TOGGLE, false) }
+                        val result = runCatching {
+                            val options = bound.getRemotePreferences(CONFIG)
+                            State(
+                                connected = true,
+                                allowSpeakerToggle = options.getBoolean(ALLOW_SPEAKER_TOGGLE, false),
+                                showAdvancedProfiles = options.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT),
+                            )
+                        }
                         main.post {
-                            if (service === bound) state.value = State(result.isSuccess, result.getOrDefault(false), failed = result.isFailure)
+                            if (service === bound) state.value = result.getOrElse { State(failed = true) }
                         }
                     }
                 }
@@ -39,24 +51,35 @@ class SoundToolsApp : Application() {
                 main.post {
                     if (service === dead) {
                         service = null
-                        state.value = State(false, false)
+                        state.value = State()
                     }
                 }
             }
         })
     }
 
-    internal fun setEnabled(enabled: Boolean) {
+    internal fun setSpeakerToggle(enabled: Boolean) {
+        update(ALLOW_SPEAKER_TOGGLE, enabled) { it.copy(allowSpeakerToggle = enabled) }
+    }
+
+    internal fun setAdvancedProfiles(enabled: Boolean) {
+        update(SHOW_ADVANCED_PROFILES, enabled) { it.copy(showAdvancedProfiles = enabled) }
+    }
+
+    private fun update(key: String, enabled: Boolean, change: (State) -> State) {
         val bound = service ?: return
         val previous = state.value ?: return
         if (!previous.connected || previous.saving) return
-        state.value = previous.copy(enabled = enabled, saving = true, failed = false)
+        val pending = change(previous)
+        state.value = pending.copy(saving = true, failed = false)
         worker.execute {
             val saved = runCatching {
-                bound.getRemotePreferences(CONFIG).edit().putBoolean(ALLOW_SPEAKER_TOGGLE, enabled).commit()
+                bound.getRemotePreferences(CONFIG).edit().putBoolean(key, enabled).commit()
             }.getOrDefault(false)
             main.post {
-                if (service === bound) state.value = State(true, if (saved) enabled else previous.enabled, failed = !saved)
+                if (service === bound) {
+                    state.value = if (saved) pending.copy(failed = false) else previous.copy(failed = true)
+                }
             }
         }
     }
