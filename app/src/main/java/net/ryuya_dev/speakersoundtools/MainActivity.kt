@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         body.addView(profiles, rowParams())
         body.addView(hint(R.string.advanced_profiles_hint))
 
+        root.addView(LicenseDocuments.button(this))
         setContentView(frame)
         WindowCompat.getInsetsController(window, frame).isAppearanceLightStatusBars =
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
