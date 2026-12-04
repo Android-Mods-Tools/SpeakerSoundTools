@@ -1,12 +1,13 @@
 <resources>
     <string name="app_name">Speaker Sound Tools</string>
-    <string name="subtitle">Extend the stock Dolby Atmos settings.</string>
-    <string name="allow_speaker_toggle">Allow toggling Dolby on the built-in speaker</string>
-    <string name="show_advanced_profiles">Keep the selected Custom profile</string>
-    <string name="advanced_profiles_hint">Keeps the selected Custom profile when Dolby Atmos initializes the built-in speaker profile.</string>
+    <string name="subtitle">Extends the stock Dolby Atmos settings.</string>
+    <string name="allow_speaker_toggle">Allow Dolby toggle on built-in speaker</string>
+    <string name="allow_speaker_toggle_hint">Lets you turn Dolby on or off in the stock settings while using the built-in speaker.</string>
+    <string name="show_advanced_profiles">Keep Custom profile</string>
+    <string name="advanced_profiles_hint">Keeps your selected Custom profile when built-in speaker defaults are loaded.</string>
     <string name="vector_required">Enable Speaker Sound Tools in Vector and add the Dolby Atmos settings app to its scope.</string>
-    <string name="vector_connected">Vector connected</string>
-    <string name="dolby_ui_absent">This device has no compatible Dolby Atmos settings app.</string>
+    <string name="vector_connected">Connected to Vector</string>
+    <string name="dolby_ui_absent">No compatible Dolby Atmos settings app found on this device.</string>
     <string name="saving">Saving…</string>
-    <string name="save_failed">Could not save. Check the Vector connection.</string>
+    <string name="save_failed">Couldn\'t save. Check the Vector connection.</string>
 </resources>
