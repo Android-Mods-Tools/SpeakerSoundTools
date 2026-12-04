@@ -1,9 +1,13 @@
 package net.ryuya_dev.speakersoundtools
 
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,52 +31,80 @@ class MainActivity : AppCompatActivity() {
             packageManager.getApplicationInfo(DOLBY_UI, PackageManager.ApplicationInfoFlags.of(0L))
         }.isSuccess
 
+        // The inset padding lives on a non-scrolling frame so content can never slide
+        // underneath the status bar (seen in landscape before).
+        val frame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(MaterialR.attr.colorSurface))
+        }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
+            clipToPadding = true
         }
+        frame.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val side = sidePadding()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(24), dp(16), dp(24))
+            setPadding(side, dp(28), side, dp(32))
         }
         scroll.addView(root, ViewGroup.LayoutParams(MATCH, WRAP))
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
-        // Header
+        // Header: confident title, quiet one-line description.
         root.addView(text(R.string.app_name, MaterialR.attr.textAppearanceHeadlineMedium, MaterialR.attr.colorOnSurface).apply {
             ViewCompat.setAccessibilityHeading(this, true)
             setPadding(dp(4), 0, dp(4), 0)
         })
         root.addView(text(R.string.subtitle, MaterialR.attr.textAppearanceBodyLarge, MaterialR.attr.colorOnSurfaceVariant).apply {
-            setPadding(dp(4), dp(4), dp(4), dp(20))
+            setPadding(dp(4), dp(6), dp(4), dp(24))
         })
 
-        // Status banner (placed first so it is easy to spot)
+        // Status strip: calm surface, semantic colour carried by an outline and a dot
+        // instead of a saturated full-bleed slab.
+        val dot = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val status = text(R.string.vector_required, MaterialR.attr.textAppearanceTitleSmall, MaterialR.attr.colorOnSurface).apply {
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            minHeight = dp(48)
-            gravity = android.view.Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
-        val statusCard = MaterialCardView(this).apply {
-            strokeWidth = 0
-            cardElevation = 0f
-            addView(status)
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(14) })
+            addView(status, LinearLayout.LayoutParams(0, WRAP, 1f))
         }
-        root.addView(statusCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(16) })
+        val statusCard = MaterialCardView(this).apply {
+            cardElevation = 0f
+            radius = dp(18).toFloat()
+            strokeWidth = dp(1)
+            setCardBackgroundColor(color(MaterialR.attr.colorSurfaceContainerHigh))
+            addView(statusRow)
+        }
+        root.addView(statusCard, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // Settings card
+        // Section label + grouped list of settings.
+        root.addView(text(R.string.section_speaker, MaterialR.attr.textAppearanceLabelLarge, androidx.appcompat.R.attr.colorPrimary).apply {
+            ViewCompat.setAccessibilityHeading(this, true)
+            letterSpacing = 0.04f
+            setPadding(dp(4), dp(28), dp(4), dp(10))
+        })
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(6), 0, dp(6))
         }
         val card = MaterialCardView(this).apply {
             cardElevation = 0f
             strokeWidth = 0
-            setCardBackgroundColor(color(MaterialR.attr.colorSurfaceContainerLow))
+            radius = dp(22).toFloat()
+            setCardBackgroundColor(color(MaterialR.attr.colorSurfaceContainerHigh))
             addView(body)
         }
         root.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -81,15 +113,15 @@ class MainActivity : AppCompatActivity() {
         body.addView(toggle, rowParams())
         body.addView(hint(R.string.allow_speaker_toggle_hint))
         body.addView(MaterialDivider(this).apply {
-            dividerInsetStart = dp(16)
-            dividerInsetEnd = dp(16)
-        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(4) })
+            dividerInsetStart = dp(20)
+            dividerInsetEnd = dp(20)
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(2); bottomMargin = dp(2) })
         val profiles = switch(R.string.show_advanced_profiles)
         body.addView(profiles, rowParams())
         body.addView(hint(R.string.advanced_profiles_hint))
 
-        setContentView(scroll)
-        WindowCompat.getInsetsController(window, scroll).isAppearanceLightStatusBars =
+        setContentView(frame)
+        WindowCompat.getInsetsController(window, frame).isAppearanceLightStatusBars =
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
 
         settings.state.observe(this) { state ->
@@ -110,36 +142,46 @@ class MainActivity : AppCompatActivity() {
                 else -> R.string.vector_required
             }
             status.setText(message)
-            val (bg, fg) = when (message) {
-                R.string.dolby_ui_absent, R.string.save_failed ->
-                    MaterialR.attr.colorErrorContainer to MaterialR.attr.colorOnErrorContainer
-                R.string.vector_connected ->
-                    MaterialR.attr.colorPrimaryContainer to MaterialR.attr.colorOnPrimaryContainer
-                R.string.saving ->
-                    MaterialR.attr.colorSecondaryContainer to MaterialR.attr.colorOnSecondaryContainer
-                else ->
-                    MaterialR.attr.colorTertiaryContainer to MaterialR.attr.colorOnTertiaryContainer
+            val accent = when (message) {
+                R.string.dolby_ui_absent, R.string.save_failed -> androidx.appcompat.R.attr.colorError
+                R.string.vector_connected -> androidx.appcompat.R.attr.colorPrimary
+                R.string.saving -> MaterialR.attr.colorSecondary
+                else -> MaterialR.attr.colorTertiary
             }
-            statusCard.setCardBackgroundColor(color(bg))
-            status.setTextColor(color(fg))
+            val accentColor = color(accent)
+            (dot.background as GradientDrawable).setColor(accentColor)
+            statusCard.strokeColor = accentColor
         }
     }
 
     private fun switch(res: Int) = MaterialSwitch(this).apply {
         setText(res)
-        val statefulTextColors = textColors
         TextViewCompat.setTextAppearance(this, attrRes(MaterialR.attr.textAppearanceTitleMedium))
-        setTextColor(statefulTextColors)
+        // Disabled titles stay readable (on-surface-variant) instead of fading to 38 %;
+        // the switch thumb/track still communicates the disabled state.
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(color(MaterialR.attr.colorOnSurfaceVariant), color(MaterialR.attr.colorOnSurface)),
+            )
+        )
         minHeight = dp(56)
-        setPadding(dp(16), dp(8), dp(16), dp(4))
-        switchPadding = dp(16)
+        setPadding(dp(20), dp(10), dp(20), dp(2))
+        switchPadding = dp(20)
     }
 
+    // Supporting text keeps clear of the switch column so the row reads as two columns.
     private fun hint(res: Int) = text(res, MaterialR.attr.textAppearanceBodyMedium, MaterialR.attr.colorOnSurfaceVariant).apply {
-        setPadding(dp(16), 0, dp(16), dp(12))
+        setPadding(dp(20), 0, dp(92), dp(16))
+        setLineSpacing(dp(2).toFloat(), 1f)
     }
 
     private fun rowParams() = LinearLayout.LayoutParams(MATCH, WRAP)
+
+    private fun sidePadding(): Int {
+        val width = resources.configuration.screenWidthDp
+        return dp(maxOf(16, (width - 640) / 2))
+    }
 
     private fun text(res: Int, appearanceAttr: Int, colorAttr: Int) = MaterialTextView(this).apply {
         TextViewCompat.setTextAppearance(this, attrRes(appearanceAttr))

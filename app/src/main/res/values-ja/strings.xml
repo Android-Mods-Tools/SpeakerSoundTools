@@ -8,6 +8,7 @@
     <string name="vector_required">Vectorで本アプリを有効にし、Dolby Atmos設定アプリをスコープに追加してください。</string>
     <string name="vector_connected">Vectorに接続済み</string>
     <string name="dolby_ui_absent">対応するDolby Atmos設定アプリが見つかりません。</string>
+    <string name="section_speaker">本体スピーカー</string>
     <string name="saving">保存中…</string>
     <string name="save_failed">保存できませんでした。Vectorの接続を確認してください。</string>
 </resources>
