@@ -9,6 +9,7 @@
     <string name="vector_connected">Vectorに接続済み</string>
     <string name="dolby_ui_absent">対応するDolby Atmos設定アプリが見つかりません。</string>
     <string name="section_speaker">本体スピーカー</string>
+    <string name="controls_unavailable">下の設定は現在操作できません。スイッチの位置は保存済みの設定で、有効な機能を示すものではありません。</string>
     <string name="saving">保存中…</string>
     <string name="save_failed">保存できませんでした。Vectorの接続を確認してください。</string>
 </resources>

@@ -109,6 +109,9 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
 
+        val unavailable = hint(R.string.controls_unavailable).apply { visibility = View.GONE }
+        body.addView(unavailable)
+
         val toggle = switch(R.string.allow_speaker_toggle)
         body.addView(toggle, rowParams())
         body.addView(hint(R.string.allow_speaker_toggle_hint))
@@ -135,6 +138,7 @@ class MainActivity : AppCompatActivity() {
             profiles.isChecked = state.showAdvancedProfiles
             profiles.isEnabled = canEdit
             profiles.setOnCheckedChangeListener { _, enabled -> settings.setAdvancedProfiles(enabled) }
+            unavailable.visibility = if (hasDolbyUi && state.connected) View.GONE else View.VISIBLE
             val message = when {
                 !hasDolbyUi -> R.string.dolby_ui_absent
                 state.failed -> R.string.save_failed
