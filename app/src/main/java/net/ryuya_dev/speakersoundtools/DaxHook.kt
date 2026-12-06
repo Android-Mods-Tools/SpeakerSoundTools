@@ -14,7 +14,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 
 internal const val DOLBY_UI = "com.motorola.dolby.dolbyui"
 internal const val CONFIG = "speaker-dolby"
-// Retain the existing switch value when upgrading from speaker-only suppression.
+// 既存のスピーカー個別抑制からのアップグレード互換のため設定キーを維持する。
 internal const val ALLOW_SPEAKER_TOGGLE = "speaker_off"
 internal const val SHOW_ADVANCED_PROFILES = "show_advanced_profiles"
 internal const val SHOW_ADVANCED_PROFILES_DEFAULT = true
@@ -23,18 +23,19 @@ private const val TAG = "SpeakerSoundTools"
 
 class DaxHook : XposedModule() {
     private var uiLoader: ClassLoader? = null
+    private var uiApkPath: String? = null
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (param.isFirstPackage && param.packageName == DOLBY_UI &&
             Application.getProcessName() == DOLBY_UI
         ) {
-            install(param.classLoader)
+            install(param.classLoader, param.applicationInfo.sourceDir)
         }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         val loader = uiLoader ?: return Application.getProcessName() == DAX_SERVICE
-        param.setSavedInstanceState(loader)
+        param.setSavedInstanceState(arrayOf<Any?>(loader, uiApkPath))
         return true
     }
 
@@ -46,19 +47,32 @@ class DaxHook : XposedModule() {
             if (releaseSuppression != null) Handler(Looper.getMainLooper()).post(releaseSuppression)
             return
         }
-        val loader = param.savedInstanceState as? ClassLoader ?: return
-        if (install(loader)) param.oldHookHandles.forEach { it.unhook() }
+        val state = param.savedInstanceState
+        val loader = when (state) {
+            is Array<*> -> state.getOrNull(0) as? ClassLoader
+            is ClassLoader -> state
+            else -> null
+        } ?: return
+        val apkPath = (state as? Array<*>)?.getOrNull(1) as? String
+        if (install(loader, apkPath)) param.oldHookHandles.forEach { it.unhook() }
     }
 
-    private fun install(loader: ClassLoader): Boolean {
+    private fun install(loader: ClassLoader, apkPath: String?): Boolean {
+        val guardPrefs = runCatching { getRemotePreferences(CrashGuard.PREFS_NAME) }.getOrNull()
+        val guard = guardPrefs?.let { CrashGuard(it) }
+        if (guard != null && !guard.enter()) {
+            Log.w(TAG, "CrashGuard active; skipping hooks until next module version")
+            return false
+        }
         val handles = mutableListOf<HookHandle>()
         return runCatching {
             val preferences = getRemotePreferences(CONFIG)
-            val provider = loader.loadClass("$DOLBY_UI.core.preference.PreferenceProvider")
-            val settings = loader.loadClass("$DOLBY_UI.DsDolbySettings")
-            val audio = loader.loadClass("$DOLBY_UI.core.repository.AudioRepository")
-            val audioContext = audio.getDeclaredField("context").apply { isAccessible = true }
-            val bookkeeping = loader.loadClass("$DOLBY_UI.audio.AudioConsts")
+            val symbols = DexFeatureCache.resolveSpeakerToggle(apkPath, preferences)
+            val provider = loader.loadClass(symbols.providerClass)
+            val settings = loader.loadClass(symbols.settingsClass)
+            val audio = loader.loadClass(symbols.audioRepoClass)
+            val audioContext = audio.getDeclaredField(symbols.audioContextField).apply { isAccessible = true }
+            val bookkeeping = loader.loadClass(symbols.audioConstsClass)
             val settingsFile = bookkeeping.getField("SHARED_PREFERENCES_AUDIO").get(null) as String
             val previousState = bookkeeping.getField("KEY_DOLBY_ACTIVE_MODE_PREVIOUS_STATE").get(null) as String
             fun manualMode() = preferences.getBoolean(ALLOW_SPEAKER_TOGGLE, false)
@@ -67,23 +81,23 @@ class DaxHook : XposedModule() {
                 if (metadata.contains(previousState)) metadata.edit().remove(previousState).apply()
             }
 
-            for (guard in listOf(
-                provider.getDeclaredMethod("getDolbyAlwaysOnForLoudspeaker"),
-                settings.getDeclaredMethod("isDolbyAlwaysActiveFeatureEnabled", Context::class.java),
+            for (guardMethod in listOf(
+                provider.getDeclaredMethod(symbols.providerMethod),
+                settings.getDeclaredMethod(symbols.settingsMethod, Context::class.java),
             )) {
-                check(guard.returnType == Boolean::class.javaPrimitiveType)
-                handles += hook(guard).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                check(guardMethod.returnType == Boolean::class.javaPrimitiveType)
+                handles += hook(guardMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
                     if (manualMode()) false else chain.proceed()
                 }
             }
-            handles += hook(audio.getDeclaredMethod("setDolbyAlwaysActiveForInternalSpeakers", Context::class.java, Boolean::class.javaPrimitiveType))
+            handles += hook(audio.getDeclaredMethod(symbols.setAlwaysActiveMethod, Context::class.java, Boolean::class.javaPrimitiveType))
                 .setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
                     if (manualMode() && chain.getArg(1) == false) {
                         discardAutomaticSnapshot(chain.getArg(0) as Context)
                     }
                     chain.proceed()
                 }
-            handles += hook(audio.getDeclaredMethod("setMotoAudioEnabled", Boolean::class.javaPrimitiveType))
+            handles += hook(audio.getDeclaredMethod(symbols.setMotoAudioMethod, Boolean::class.javaPrimitiveType))
                 .setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
                     val result = chain.proceed()
                     if (result == true && manualMode()) {
@@ -91,11 +105,13 @@ class DaxHook : XposedModule() {
                     }
                     result
                 }
-            installProfileHooks(loader) {
+            installProfileHooks(loader, apkPath, preferences) {
                 preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
             }
             uiLoader = loader
-            Log.i(TAG, "Dolby speaker toggle hook ready")
+            uiApkPath = apkPath
+            guard?.markHealthy()
+            Log.i(TAG, "Dolby speaker toggle hook ready build=${BuildConfig.VERSION_CODE}")
             true
         }.getOrElse {
             handles.forEach { handle -> runCatching { handle.unhook() } }
@@ -104,17 +120,23 @@ class DaxHook : XposedModule() {
         }
     }
 
-    private fun installProfileHooks(loader: ClassLoader, showProfiles: () -> Boolean) {
+    private fun installProfileHooks(
+        loader: ClassLoader,
+        apkPath: String?,
+        preferences: android.content.SharedPreferences,
+        showProfiles: () -> Boolean,
+    ) {
         val handles = mutableListOf<HookHandle>()
         runCatching {
-            val settings = loader.loadClass("$DOLBY_UI.DsPersistentSettings")
-            val blockMonoProfiles = settings.getDeclaredMethod("disableProfilesForMonoSpeakers", Context::class.java)
-            val debugMode = settings.getDeclaredMethod("isDevDebugModeActive", Context::class.java)
-            val presets = loader.loadClass("$DOLBY_UI.ui.settings.MotoFragProfilePresets")
-            val updateEditButtons = presets.getDeclaredMethod("onDebugModeChanged", Boolean::class.javaPrimitiveType)
-            val deviceRepository = loader.loadClass("$DOLBY_UI.core.repository.DeviceSettingsRepository")
-            val device = loader.loadClass("$DOLBY_UI.data.Device")
-            val restoreProfile = deviceRepository.getDeclaredMethod("getDefaultActiveProfile", device)
+            val symbols = DexFeatureCache.resolveAdvancedProfiles(apkPath, preferences)
+            val settings = loader.loadClass(symbols.persistentSettingsClass)
+            val blockMonoProfiles = settings.getDeclaredMethod(symbols.disableMonoMethod, Context::class.java)
+            val debugMode = settings.getDeclaredMethod(symbols.devDebugMethod, Context::class.java)
+            val presets = loader.loadClass(symbols.presetsClass)
+            val updateEditButtons = presets.getDeclaredMethod(symbols.onDebugModeChangedMethod, Boolean::class.javaPrimitiveType)
+            val deviceRepository = loader.loadClass(symbols.deviceRepoClass)
+            val device = loader.loadClass(symbols.deviceClass)
+            val restoreProfile = deviceRepository.getDeclaredMethod(symbols.defaultActiveProfileMethod, device)
             val restoringProfile = ThreadLocal<Boolean>()
 
             handles += hook(blockMonoProfiles).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
@@ -131,7 +153,7 @@ class DaxHook : XposedModule() {
                 if (restoringProfile.get() == true) true else chain.proceed()
             }
             handles += hook(restoreProfile).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                // The stock debug flag keeps Custom selected during route initialization.
+                // 標準のデバッグフラグを利用してルート初期化時にカスタム選択を維持する。
                 if (!showProfiles() || restoringProfile.get() == true) {
                     chain.proceed()
                 } else {
