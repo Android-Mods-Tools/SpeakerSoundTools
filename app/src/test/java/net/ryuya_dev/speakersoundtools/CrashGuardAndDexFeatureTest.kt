@@ -52,6 +52,20 @@ class CrashGuardAndDexFeatureTest {
     }
 
     @Test
+    fun crashGuardReportsBlockedAndResetsFromGui() {
+        val prefs = MemoryPrefs()
+        val guard = CrashGuard(prefs, moduleVersion = 11)
+        assertFalse(guard.isBlocked())
+        repeat(3) { assertTrue(guard.enter()) }
+        assertFalse(guard.enter())
+        assertTrue(guard.isBlocked())
+
+        assertTrue(guard.reset())
+        assertFalse(guard.isBlocked())
+        assertTrue(guard.enter())
+    }
+
+    @Test
     fun dexFeatureMapRoundTripsCleanly() {
         val original = mapOf("providerClass" to "a.b.C", "providerMethod" to "m")
         val encoded = DexFeatureCache.encodeMap(original)

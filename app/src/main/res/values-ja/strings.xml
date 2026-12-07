@@ -12,4 +12,12 @@
     <string name="controls_unavailable">下の設定は現在操作できません。スイッチの位置は保存済みの設定で、有効な機能を示すものではありません。</string>
     <string name="saving">保存中…</string>
     <string name="save_failed">保存できませんでした。Vectorの接続を確認してください。</string>
+    <string name="section_crash_guard">クラッシュ保護</string>
+    <string name="crash_guard_hint">起動時の連続失敗を検知すると Dolby Atmos フックを自動停止します。ここからブロックを解除できます。</string>
+    <string name="crash_guard_blocked">クラッシュ保護によりフックが停止中です。下から解除してください。</string>
+    <string name="crash_guard_reset">クラッシュ保護を解除</string>
+    <string name="crash_guard_reset_title">クラッシュ保護を解除しますか？</string>
+    <string name="crash_guard_reset_message">ブロック状態を解除し、次回の Dolby Atmos 設定起動時にフックを再有効化します。</string>
+    <string name="crash_guard_reset_confirm">解除</string>
+    <string name="crash_guard_reset_done">クラッシュ保護を解除しました。Dolby Atmos 設定を開き直すと反映されます。</string>
 </resources>

@@ -46,6 +46,19 @@ internal class CrashGuard(
             .apply()
     }
 
+    /** 現在のモジュールバージョンでクラッシュ保護がブロック状態かを返す。 */
+    fun isBlocked(): Boolean =
+        prefs.getInt(KEY_VERSION, -1) == moduleVersion &&
+            prefs.getInt(KEY_STRIKES, 0) >= MAX_STRIKES
+
+    /** GUI 操作からクラッシュ保護のブロック状態を同期的に解除する。 */
+    fun reset(): Boolean =
+        prefs.edit()
+            .putInt(KEY_VERSION, moduleVersion)
+            .putInt(KEY_STRIKES, 0)
+            .putBoolean(KEY_IN_PROGRESS, false)
+            .commit()
+
     companion object {
         internal const val PREFS_NAME = "speaker_sound_crash_guard"
         private const val KEY_VERSION = "module_version"

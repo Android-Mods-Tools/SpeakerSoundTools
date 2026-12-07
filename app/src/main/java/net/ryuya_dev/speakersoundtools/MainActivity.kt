@@ -17,10 +17,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.TextViewCompat
 import com.google.android.material.R as MaterialR
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textview.MaterialTextView
 
 class MainActivity : AppCompatActivity() {
@@ -123,6 +126,48 @@ class MainActivity : AppCompatActivity() {
         body.addView(profiles, rowParams())
         body.addView(hint(R.string.advanced_profiles_hint))
 
+        // クラッシュ保護セクション
+        root.addView(text(R.string.section_crash_guard, MaterialR.attr.textAppearanceLabelLarge, androidx.appcompat.R.attr.colorPrimary).apply {
+            ViewCompat.setAccessibilityHeading(this, true)
+            letterSpacing = 0.04f
+            setPadding(dp(4), dp(28), dp(4), dp(10))
+        })
+        val guardBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        guardBody.addView(text(R.string.crash_guard_hint, MaterialR.attr.textAppearanceBodyMedium, MaterialR.attr.colorOnSurfaceVariant).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+        })
+        val resetGuardButton = MaterialButton(this, null, MaterialR.attr.materialButtonOutlinedStyle).apply {
+            setText(R.string.crash_guard_reset)
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setOnClickListener {
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.crash_guard_reset_title)
+                    .setMessage(R.string.crash_guard_reset_message)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.crash_guard_reset_confirm) { _, _ ->
+                        settings.resetCrashGuard { ok ->
+                            if (isDestroyed || isFinishing) return@resetCrashGuard
+                            val msg = if (ok) R.string.crash_guard_reset_done else R.string.save_failed
+                            Snackbar.make(frame, msg, Snackbar.LENGTH_LONG).show()
+                        }
+                    }
+                    .show()
+            }
+        }
+        guardBody.addView(resetGuardButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        val guardCard = MaterialCardView(this).apply {
+            cardElevation = 0f
+            strokeWidth = 0
+            radius = dp(22).toFloat()
+            setCardBackgroundColor(color(MaterialR.attr.colorSurfaceContainerHigh))
+            addView(guardBody)
+        }
+        root.addView(guardCard, LinearLayout.LayoutParams(MATCH, WRAP))
+
         root.addView(LicenseDocuments.button(this))
         setContentView(frame)
         WindowCompat.getInsetsController(window, frame).isAppearanceLightStatusBars =
@@ -138,9 +183,11 @@ class MainActivity : AppCompatActivity() {
             profiles.isChecked = state.showAdvancedProfiles
             profiles.isEnabled = canEdit
             profiles.setOnCheckedChangeListener { _, enabled -> settings.setAdvancedProfiles(enabled) }
+            resetGuardButton.isEnabled = state.connected && !state.saving
             unavailable.visibility = if (hasDolbyUi && state.connected) View.GONE else View.VISIBLE
             val message = when {
                 !hasDolbyUi -> R.string.dolby_ui_absent
+                state.crashGuardBlocked -> R.string.crash_guard_blocked
                 state.failed -> R.string.save_failed
                 state.saving -> R.string.saving
                 state.connected -> R.string.vector_connected
@@ -148,7 +195,7 @@ class MainActivity : AppCompatActivity() {
             }
             status.setText(message)
             val accent = when (message) {
-                R.string.dolby_ui_absent, R.string.save_failed -> androidx.appcompat.R.attr.colorError
+                R.string.dolby_ui_absent, R.string.save_failed, R.string.crash_guard_blocked -> androidx.appcompat.R.attr.colorError
                 R.string.vector_connected -> androidx.appcompat.R.attr.colorPrimary
                 R.string.saving -> MaterialR.attr.colorSecondary
                 else -> MaterialR.attr.colorTertiary

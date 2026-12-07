@@ -14,6 +14,7 @@ class SoundToolsApp : Application() {
         val connected: Boolean = false,
         val allowSpeakerToggle: Boolean = false,
         val showAdvancedProfiles: Boolean = SHOW_ADVANCED_PROFILES_DEFAULT,
+        val crashGuardBlocked: Boolean = false,
         val saving: Boolean = false,
         val failed: Boolean = false,
     )
@@ -34,10 +35,14 @@ class SoundToolsApp : Application() {
                     worker.execute {
                         val result = runCatching {
                             val options = bound.getRemotePreferences(CONFIG)
+                            val guardBlocked = runCatching {
+                                CrashGuard(bound.getRemotePreferences(CrashGuard.PREFS_NAME)).isBlocked()
+                            }.getOrDefault(false)
                             State(
                                 connected = true,
                                 allowSpeakerToggle = options.getBoolean(ALLOW_SPEAKER_TOGGLE, false),
                                 showAdvancedProfiles = options.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT),
+                                crashGuardBlocked = guardBlocked,
                             )
                         }
                         main.post {
@@ -64,6 +69,27 @@ class SoundToolsApp : Application() {
 
     internal fun setAdvancedProfiles(enabled: Boolean) {
         update(SHOW_ADVANCED_PROFILES, enabled) { it.copy(showAdvancedProfiles = enabled) }
+    }
+
+    /** RemotePreferences 上のクラッシュ保護状態を解除する。 */
+    internal fun resetCrashGuard(onResult: (Boolean) -> Unit) {
+        val bound = service
+        if (bound == null) {
+            onResult(false)
+            return
+        }
+        worker.execute {
+            val resetOk = runCatching {
+                CrashGuard(bound.getRemotePreferences(CrashGuard.PREFS_NAME)).reset()
+            }.getOrDefault(false)
+            main.post {
+                if (service === bound && resetOk) {
+                    val current = state.value ?: State(connected = true)
+                    state.value = current.copy(crashGuardBlocked = false, failed = false)
+                }
+                onResult(resetOk)
+            }
+        }
     }
 
     private fun update(key: String, enabled: Boolean, change: (State) -> State) {
