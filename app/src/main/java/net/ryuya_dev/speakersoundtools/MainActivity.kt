@@ -206,6 +206,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as SoundToolsApp).refreshGuardStatus()
+    }
+
     private fun switch(res: Int) = MaterialSwitch(this).apply {
         setText(res)
         TextViewCompat.setTextAppearance(this, attrRes(MaterialR.attr.textAppearanceTitleMedium))

@@ -12,5 +12,10 @@
             </intent-filter>
         </activity>
         <activity android:name=".LicenseDocumentsActivity" android:exported="false" />
+        <provider
+            android:name=".GuardStatusProvider"
+            android:authorities="${applicationId}.guardstatus"
+            android:directBootAware="true"
+            android:exported="true" />
     </application>
 </manifest>
