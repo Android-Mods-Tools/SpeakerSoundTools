@@ -2,23 +2,26 @@
 
 [日本語](README.md) · English
 
-[GitHub Releases](https://github.com/Android-Mods-Tools/SpeakerSoundTools/releases)
+[GitHub Releases](https://github.com/Android-Mods-Tools/SpeakerSoundTools/releases) · [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager)
 
 An Xposed module that lets you toggle **Use audio effects** in the stock Dolby Atmos settings while using the built-in speaker on supported arrows devices. Requires Android 16 (API 36) or later and a libxposed API 102 framework such as Vector.
 
 ## Usage
 
-1. Install the APK.
+1. Download the APK from GitHub Releases and install it. You can also install and update the module through Android Mods Manager.
 2. Enable Speaker Sound Tools in Vector and add the Dolby Atmos settings app (`com.motorola.dolby.dolbyui`) to its scope. On first setup, reopen the Dolby Atmos settings app.
 3. Turn on **Allow Dolby toggle on built-in speaker** in Speaker Sound Tools. Toggle Dolby on or off from the stock Dolby Atmos screen.
 
 **Keep Custom profile** is enabled by default. It keeps your selected Custom profile when Dolby Atmos loads default settings for the built-in speaker. You can edit the profile in the stock **Dolby Atmos → Settings** screen.
 
-## Cached discovery and crash protection
+## DexKit cache and crash protection
 
-- **Per-feature cache**: Hook targets inside the Dolby Atmos settings app are resolved dynamically per feature and cached persistently per target APK and module version, avoiding repeated scans when unchanged.
-- **Crash protection**: Repeated startup failures automatically pause the Dolby Atmos hooks. While paused, the app displays a blocked status notice and lets you clear the block with **Reset crash protection** (reopen the Dolby Atmos settings app to apply). Blocks also reset automatically when the module, target app, or OS build is updated.
+- **Cache warm-up** — When Speaker Sound Tools connects to Vector, it uses DexKit in the background to identify hook targets for each feature in the Dolby Atmos settings app. It saves the results for each combination of target APK and module version and reuses them on subsequent launches to avoid repeated scans.
+- **Crash protection** — The module automatically pauses its hooks if the Dolby Atmos settings app repeatedly fails to start. Speaker Sound Tools receives the protection status from the settings app through the Direct Boot–aware `GuardStatusProvider` and displays a warning while hooks are paused.
+- **Resuming hooks** — In Speaker Sound Tools, tap **Reset crash protection**, select **Reset** to confirm, then reopen the Dolby Atmos settings app. Updating the module, the Dolby Atmos settings app, or the OS build also clears the block automatically.
 
 ## Compatibility and license
 
-Verified on arrows Alpha M08 running Android 16. See [implementation notes (Japanese)](docs/implementation.md) for details. Licensed under the [MIT License](LICENSE).
+- **Tested device** — Verified on arrows Alpha M08 running Android 16. See the [implementation notes (Japanese)](docs/implementation.md) for details.
+- **Release build** — The build for `0.1.13` (`minSdk 36`, `targetSdk 36`, `compileSdk 37.2`) targets only `arm64-v8a` and includes only Japanese and English language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
+- **Interface and licenses** — The app uses Material 3 and automatically applies Dynamic Color on supported devices. Tap **Open-source licenses** to view each license in full screen, then tap **Copy** to copy its text. This project is licensed under the [MIT License](LICENSE).
