@@ -1,0 +1,25 @@
+# GitHub Release 公開時に Vector（Xposed-Modules-Repo）へ署名済み APK を自動同期するワークフロー
+name: Sync Vector release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 公開せずに検証のみ実行する
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    uses: Android-Mods-Tools/.github/.github/workflows/vector-sync-reusable.yml@main
+    with:
+      package: net.ryuya_dev.speakersoundtools
+      dry_run: ${{ inputs.dry_run || false }}
+    secrets: inherit
