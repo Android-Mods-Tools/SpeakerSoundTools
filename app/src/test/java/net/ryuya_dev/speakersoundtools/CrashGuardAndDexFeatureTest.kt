@@ -1,6 +1,11 @@
 package net.ryuya_dev.speakersoundtools
 
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+import android.app.ApplicationExitInfo as ExitInfo
 import android.content.SharedPreferences
+import net.ryuya_dev.speakersoundtools.CrashGuard.ExitRecord
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.CRC32
@@ -194,6 +199,258 @@ class CrashGuardAndDexFeatureTest {
         assertTrue(guard.enter(epochAfterReset).allowed)
         assertTrue(guard.enter(epochAfterReset).allowed)
         assertFalse(guard.enter(epochAfterReset).allowed)
+    }
+
+    private fun newGuard() = CrashGuard(
+        stateFile = tempFolder.newFile(),
+        moduleVersion = 15,
+        hostVersionCode = 1001L,
+        osFingerprint = "moto/test",
+    )
+
+    private val benignExits = listOf(
+        ExitInfo.REASON_EXIT_SELF,
+        ExitInfo.REASON_LOW_MEMORY,
+        ExitInfo.REASON_USER_REQUESTED,
+        ExitInfo.REASON_USER_STOPPED,
+        ExitInfo.REASON_DEPENDENCY_DIED,
+        ExitInfo.REASON_PERMISSION_CHANGE,
+        ExitInfo.REASON_PACKAGE_STATE_CHANGE,
+        ExitInfo.REASON_PACKAGE_UPDATED,
+        ExitInfo.REASON_OTHER,
+        ExitInfo.REASON_FREEZER,
+        ExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+        ExitInfo.REASON_ANR,
+    ).map { ExitRecord(1, it, IMPORTANCE_CACHED, 1L) }
+
+    private val crashExits = listOf(
+        ExitRecord(1, ExitInfo.REASON_CRASH, IMPORTANCE_CACHED, 1L),
+        ExitRecord(1, ExitInfo.REASON_CRASH_NATIVE, IMPORTANCE_CACHED, 1L),
+        ExitRecord(1, ExitInfo.REASON_ANR, IMPORTANCE_FOREGROUND, 1L),
+        ExitRecord(1, ExitInfo.REASON_ANR, IMPORTANCE_FOREGROUND_SERVICE, 1L),
+    )
+
+    @Test
+    fun exitReasonsAreMutuallyExclusiveAndUnknownReasonsStayUnclassified() {
+        for (record in benignExits + crashExits) {
+            assertEquals(record.toString(), record in crashExits, CrashGuard.isCrashExit(record))
+            assertEquals(record.toString(), record in benignExits, CrashGuard.isBenignExit(record))
+        }
+        val anr = ExitRecord(1, ExitInfo.REASON_ANR, 0, 1L)
+        assertTrue(CrashGuard.isCrashExit(anr.copy(importance = 1)))
+        assertTrue(CrashGuard.isBenignExit(anr.copy(importance = IMPORTANCE_FOREGROUND_SERVICE + 1)))
+        for (reason in listOf(
+            ExitInfo.REASON_ANR, ExitInfo.REASON_SIGNALED, ExitInfo.REASON_INITIALIZATION_FAILURE, ExitInfo.REASON_UNKNOWN,
+        )) {
+            assertFalse(CrashGuard.isCrashExit(anr.copy(reason = reason)))
+            assertFalse(CrashGuard.isBenignExit(anr.copy(reason = reason)))
+        }
+    }
+
+    @Test
+    fun consecutiveBenignExitsUndoEveryProvisionalStrike() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        for ((index, record) in benignExits.withIndex()) {
+            val pid = index + 2
+            val now = pid * 1_000L
+            val entered = guard.enter(nowMs = now, pid = pid)
+            assertTrue(entered.allowed)
+            assertEquals(1, entered.state.strikes)
+            val previousExit = record.copy(pid = pid - 1, timestampMs = now - 1)
+            val result = guard.reconcilePreviousExit(listOf(previousExit), currentPid = pid, nowMs = now)
+            assertEquals(previousExit, result.matchedRecord)
+            assertEquals(0, result.state.strikes)
+            assertEquals(0L, result.state.lastStrikeAtMs)
+            assertTrue(result.state.inProgress)
+            assertFalse(guard.isBlocked())
+        }
+    }
+
+    @Test
+    fun strikeWindowIncludesExactlyTenMinutesAndRejectsClockReversal() {
+        assertEquals(600_000L, CrashGuard.STRIKE_WINDOW_MS)
+        assertFalse(CrashGuard.isOutsideStrikeWindow(0L, 900_000L))
+        assertFalse(CrashGuard.isOutsideStrikeWindow(900_000L, 0L))
+        for ((elapsed, expected) in listOf(599_999L to 2, 600_000L to 2, 600_001L to 0, -1L to 0)) {
+            val guard = newGuard()
+            guard.enter(nowMs = 1_000L, pid = 1)
+            guard.enter(nowMs = 2_000L, pid = 2)
+            val state = guard.enter(nowMs = 2_000L + elapsed, pid = 3).state
+            assertEquals("elapsed=$elapsed", expected, state.strikes)
+            assertEquals(expected > 0, state.provisionalStrikeAdded)
+        }
+    }
+
+    @Test
+    fun healthyStartsDoNotExtendStrikeWindow() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        guard.enter(nowMs = 2_000L, pid = 2)
+        guard.reconcilePreviousExit(emptyList(), 2, nowMs = 2_000L)
+        assertEquals(1, guard.markHealthy(nowMs = 22_000L).strikes)
+        guard.enter(nowMs = 582_001L, pid = 3)
+        assertEquals(1, guard.markHealthy(nowMs = 602_000L).strikes)
+        val expired = guard.markHealthy(nowMs = 602_001L)
+        assertEquals(0, expired.strikes)
+        assertEquals(0L, expired.lastStrikeAtMs)
+    }
+
+    @Test
+    fun benignThirdExitRestoresTwoStrikesAndKeepsCurrentStartUnderObservation() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        for (pid in 2..3) {
+            val now = pid * 1_000L
+            guard.enter(nowMs = now, pid = pid)
+            val crash = crashExits.first().copy(pid = pid - 1, timestampMs = now - 1)
+            assertEquals(pid - 1, guard.reconcilePreviousExit(listOf(crash), pid, nowMs = now).state.strikes)
+        }
+        val blocked = guard.enter(nowMs = 4_000L, pid = 4)
+        assertFalse(blocked.allowed)
+        assertTrue(blocked.state.blocked)
+        val benign = ExitRecord(3, ExitInfo.REASON_OTHER, IMPORTANCE_CACHED, 3_500L)
+        val result = guard.reconcilePreviousExit(listOf(benign), 4, nowMs = 4_000L)
+        assertTrue(result.rolledBackBlock)
+        assertFalse(result.state.blocked)
+        assertEquals(2, result.state.strikes)
+        assertEquals(3_000L, result.state.lastStrikeAtMs)
+        assertTrue(result.state.inProgress)
+        assertFalse(guard.enter(nowMs = 5_000L, pid = 5).allowed)
+        val crash = crashExits.first().copy(pid = 4, timestampMs = 4_500L)
+        val confirmed = guard.reconcilePreviousExit(listOf(crash), 5, nowMs = 5_000L)
+        assertTrue(confirmed.state.blocked)
+        assertEquals(3, confirmed.state.strikes)
+        assertTrue(guard.markHealthy(nowMs = 900_000L).blocked)
+        assertFalse(guard.enter(nowMs = 950_000L, pid = 6).allowed)
+    }
+
+    @Test
+    fun threeCrashesOrForegroundAnrsBlockBeforeAndAfterHealthyCheck() {
+        for (record in crashExits) {
+            for (afterHealthy in listOf(false, true)) {
+                val guard = newGuard()
+                guard.enter(nowMs = 60_000L, pid = 1)
+                for (pid in 1..3) {
+                    val start = pid * 60_000L
+                    if (afterHealthy) {
+                        val healthy = guard.markHealthy(nowMs = start + 20_000L)
+                        assertFalse(healthy.inProgress)
+                        assertEquals(pid, healthy.lastPid)
+                        assertEquals(start, healthy.lastAttemptAtMs)
+                        assertEquals(pid - 1, healthy.strikes)
+                        if (pid > 1) assertEquals(start - 30_000L, healthy.lastExitTimestamp)
+                    }
+                    val next = start + 60_000L
+                    val entered = guard.enter(nowMs = next, pid = pid + 1)
+                    assertEquals(afterHealthy || pid < 3, entered.allowed)
+                    val crash = record.copy(pid = pid, timestampMs = start + if (afterHealthy) 30_000L else 100L)
+                    val result = guard.reconcilePreviousExit(listOf(crash), pid + 1, nowMs = next)
+                    assertEquals(record.toString(), pid, result.state.strikes)
+                    assertEquals(pid == 3, result.state.blocked)
+                    assertEquals(pid < 3, result.state.inProgress)
+                    assertEquals(afterHealthy && pid == 3, result.newlyBlocked)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun provisionalBlockSurvivesInterruptedAttachAndCanStillBeRolledBack() {
+        val guard = newGuard()
+        for (pid in 1..4) guard.enter(nowMs = pid * 1_000L, pid = pid)
+        val retry = guard.enter(nowMs = 5_000L, pid = 5)
+        assertFalse(retry.allowed)
+        assertEquals(3, retry.state.pendingExitPid)
+        assertTrue(retry.state.provisionalStrikeAdded)
+        assertEquals(2, retry.state.previousStrikes)
+        assertEquals(3_000L, retry.state.previousStrikeAtMs)
+        val benign = ExitRecord(3, ExitInfo.REASON_FREEZER, IMPORTANCE_CACHED, 3_900L)
+        val result = guard.reconcilePreviousExit(listOf(benign), 5, nowMs = 5_000L)
+        assertTrue(result.rolledBackBlock)
+        assertEquals(5, result.state.lastPid)
+        assertEquals(5_000L, result.state.lastAttemptAtMs)
+        assertEquals(2, result.state.strikes)
+        assertEquals(3_000L, result.state.lastStrikeAtMs)
+        assertEquals(0, result.state.pendingExitPid)
+        assertFalse(result.state.provisionalStrikeAdded)
+        assertEquals(0, result.state.previousStrikes)
+        assertEquals(0L, result.state.previousStrikeAtMs)
+    }
+
+    @Test
+    fun missingOrAmbiguousHistoryOnlyPreservesExistingStrikes() {
+        val guard = newGuard()
+        for (pid in 1..3) guard.enter(nowMs = pid * 1_000L, pid = pid)
+        val provisional = guard.enter(nowMs = 4_000L, pid = 4).state
+        val healthy = provisional.copy(strikes = 2, blocked = false, inProgress = true, provisionalStrikeAdded = false)
+        val unknown = ExitRecord(3, ExitInfo.REASON_SIGNALED, IMPORTANCE_FOREGROUND, 3_900L)
+        for (records in listOf(emptyList(), listOf(unknown))) {
+            val confirmed = CrashGuard.evaluateReconcile(provisional, records, nowMs = 4_000L)
+            assertTrue(confirmed.state.blocked)
+            assertEquals(3, confirmed.state.strikes)
+            assertEquals(0, confirmed.state.pendingExitPid)
+            assertFalse(confirmed.state.provisionalStrikeAdded)
+            val unchanged = CrashGuard.evaluateReconcile(healthy, records, nowMs = 4_000L)
+            assertFalse(unchanged.state.blocked)
+            assertEquals(2, unchanged.state.strikes)
+        }
+    }
+
+    @Test
+    fun reconciliationOnlyConsumesLatestUnseenExitForPreviousPidAndMatchingEnvironment() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        assertEquals(0, guard.enter(nowMs = 1_100L, pid = 1).state.pendingExitPid)
+        val state = guard.enter(nowMs = 2_000L, pid = 2).state.copy(lastExitTimestamp = 1_200L)
+        val newest = benignExits.first().copy(timestampMs = 1_900L)
+        val crash = crashExits.first().copy(timestampMs = 1_800L)
+        val records = listOf(newest, crash.copy(pid = 2, timestampMs = 1_999L), crash)
+        assertEquals(state, CrashGuard.evaluateReconcile(state, records, currentPid = 1).state)
+        assertEquals(state, CrashGuard.evaluateReconcile(state, records, moduleVersion = 16).state)
+        assertEquals(state, CrashGuard.evaluateReconcile(state, records, hostVersionCode = 42L).state)
+        assertEquals(state, CrashGuard.evaluateReconcile(state, records, osFingerprint = "other").state)
+        assertEquals(state, CrashGuard.evaluateReconcile(state, records, resetEpoch = 10L).state)
+        val result = CrashGuard.evaluateReconcile(state, records, currentPid = 2)
+        assertEquals(newest, result.matchedRecord)
+        assertEquals(1_900L, result.state.lastExitTimestamp)
+        assertNull(CrashGuard.evaluateReconcile(result.state, records).matchedRecord)
+        assertNull(CrashGuard.evaluateReconcile(result.state.copy(pendingExitPid = 1), records).matchedRecord)
+    }
+
+    @Test
+    fun postHealthyCrashMustItselfBeWithinWindow() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        guard.markHealthy(nowMs = 21_000L)
+        val state = guard.enter(nowMs = 800_000L, pid = 2).state
+        for ((timestamp, expected) in listOf(199_999L to 0, 200_000L to 1, 800_001L to 0)) {
+            val crash = crashExits.first().copy(timestampMs = timestamp)
+            val result = CrashGuard.evaluateReconcile(state, listOf(crash), currentPid = 2, nowMs = 800_000L)
+            assertEquals(expected, result.state.strikes)
+            assertEquals(timestamp, result.state.lastExitTimestamp)
+        }
+    }
+
+    @Test
+    fun legacyPropertiesRetainBlocksAndCountIncompleteStartsWithoutTimestamps() {
+        val file = tempFolder.newFile(CrashGuard.STATE_FILE_NAME)
+        val guard = CrashGuard(file, 14, 1001L, "moto/test", clock = { 900_000L })
+        val legacy = "moduleVersion=14\nhostVersionCode=1001\nosFingerprint=moto/test\nresetEpoch=10\n"
+        file.writeText(legacy + "strikes=3\ninProgress=false\nblocked=true\n")
+        assertEquals(
+            CrashGuard.State(14, 1001L, "moto/test", 3, false, true, 10L),
+            CrashGuard.readState(file),
+        )
+        assertFalse(guard.enter(10L, pid = 1).allowed)
+        file.writeText(legacy + "strikes=2\ninProgress=true\nblocked=false\n")
+        val blocked = guard.enter(10L, pid = 2)
+        assertFalse(blocked.allowed)
+        assertEquals(3, blocked.state.strikes)
+        assertFalse(blocked.state.provisionalStrikeAdded)
+        assertEquals(900_000L, blocked.state.lastAttemptAtMs)
+        assertEquals(blocked.state, CrashGuard.readState(file))
+        assertTrue(CrashGuard(file, 15, 1001L, "moto/test").enter(10L, pid = 3).allowed)
     }
 
     @Test
