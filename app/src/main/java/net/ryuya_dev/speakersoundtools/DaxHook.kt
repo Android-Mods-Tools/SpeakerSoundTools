@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.ryuya.xposedkit.AutoDeoptSession
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -15,6 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.io.File
+import java.lang.reflect.Method
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -49,6 +51,8 @@ class DaxHook : XposedModule() {
     private val activeHandles = mutableListOf<HookHandle>()
     private var attachHookHandle: HookHandle? = null
     private val sessionCounter = AtomicLong(0L)
+    @Volatile
+    private var deoptSession: AutoDeoptSession? = null
     private var pendingHealthCheck: ScheduledFuture<*>? = null
     private val healthScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "SpeakerSoundTools-Health").apply { isDaemon = true }
@@ -100,7 +104,7 @@ class DaxHook : XposedModule() {
         runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
         val state = param.savedInstanceState
         val stateArray = state as? Array<*>
-        // 旧インスタンスのタイマーと照合待ちのフックを無効化する。
+        // 旧インスタンスのタイマー、照合待ちのフック、最適化解除を停止する。
         (stateArray?.getOrNull(6) as? Runnable)?.run()
         val loader = when (state) {
             is Array<*> -> state.getOrNull(0) as? ClassLoader
@@ -208,6 +212,8 @@ class DaxHook : XposedModule() {
 
     private fun invalidateSession(): Long = synchronized(hookLock) {
         val sessionId = sessionCounter.incrementAndGet()
+        deoptSession?.retire()
+        deoptSession = null
         unhookAttach()
         pendingHealthCheck?.cancel(false)
         pendingHealthCheck = null
@@ -252,7 +258,7 @@ class DaxHook : XposedModule() {
         }
 
         val initialFeatures = cachedFeatures ?: DexFeatureCache.defaultFeatures()
-        val installedNow = applyHooks(loader, preferences, initialFeatures)
+        val installedNow = applyHooks(loader, preferences, initialFeatures, sessionId)
         if (installedNow) {
             scheduleHealthCheck(sessionId, guard, resetEpoch)
             Log.i(
@@ -271,7 +277,7 @@ class DaxHook : XposedModule() {
                     Handler(Looper.getMainLooper()).post {
                         synchronized(hookLock) {
                             if (sessionCounter.get() != sessionId) return@post
-                            if (applyHooks(loader, preferences, resolved)) {
+                            if (applyHooks(loader, preferences, resolved, sessionId)) {
                                 scheduleHealthCheck(sessionId, guard, resetEpoch)
                                 Log.i(TAG, "Dolby hooks applied from background DexKit resolution")
                             }
@@ -287,9 +293,10 @@ class DaxHook : XposedModule() {
         loader: ClassLoader,
         preferences: SharedPreferences,
         features: DexFeatureCache.ResolvedFeatures,
+        sessionId: Long,
     ): Boolean {
         val newHandles = mutableListOf<HookHandle>()
-        return runCatching {
+        runCatching {
             val symbols = features.speakerToggle
             val provider = loader.loadClass(symbols.providerClass)
             val settings = loader.loadClass(symbols.settingsClass)
@@ -337,19 +344,54 @@ class DaxHook : XposedModule() {
             newHandles += installProfileHooks(loader, features.advancedProfiles) {
                 preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
             }
-
-            val previousHandles = synchronized(hookLock) {
-                val old = activeHandles.toList()
-                activeHandles.clear()
-                activeHandles.addAll(newHandles)
-                old
-            }
-            previousHandles.forEach { handle -> runCatching { handle.unhook() } }
-            true
         }.getOrElse { error ->
             newHandles.forEach { handle -> runCatching { handle.unhook() } }
             Log.w(TAG, "Unsupported Dolby settings screen", error)
-            false
+            return false
+        }
+
+        synchronized(hookLock) {
+            val previousHandles = activeHandles.toList()
+            activeHandles.clear()
+            activeHandles.addAll(newHandles)
+            previousHandles.forEach { handle -> runCatching { handle.unhook() } }
+
+            deoptSession?.retire()
+            runCatching {
+                // 登録済みのハンドルから集め、詳細プロファイルの登録失敗時に解除したメソッドは含めない。
+                val hookedMethods = newHandles.mapNotNull { it.executable as? Method }
+                val session = AutoDeoptSession(
+                    module = this,
+                    loader = loader,
+                    moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
+                    moduleVersion = BuildConfig.VERSION_CODE,
+                    feature = "dolby_ui",
+                    logTag = TAG,
+                )
+                session.recordAll(hookedMethods)
+                session.deoptimizeClassesSync(*hookedMethods.map { it.declaringClass }.distinct().toTypedArray())
+                deoptSession = session
+                scheduleDeoptWhenContextReady(sessionId, session)
+            }.onFailure { error ->
+                // 最適化解除に失敗しても、登録済みのフックは維持する。
+                deoptSession = null
+                Log.w(TAG, "Could not start Dolby UI deoptimization", error)
+            }
+        }
+        return true
+    }
+
+    /** 呼び出し元の解析は、ホストの Application を取得でき次第、専用スレッドで開始する。 */
+    private fun scheduleDeoptWhenContextReady(sessionId: Long, session: AutoDeoptSession) {
+        currentHostApplication()?.let { app ->
+            session.scheduleCallGraph(app)
+            return
+        }
+        healthScheduler.execute {
+            // 同じ世代でも DexKit の解析結果でフックが差し替わることがある。
+            fun isCurrent() = sessionCounter.get() == sessionId && deoptSession === session
+            val app = retryHostApplication(::isCurrent) ?: return@execute
+            if (isCurrent()) session.scheduleCallGraph(app)
         }
     }
 
@@ -428,21 +470,22 @@ class DaxHook : XposedModule() {
     }
 
     private fun reportGuardStatusNow(state: CrashGuard.State, knownContext: Context? = null) {
-        // onPackageReady 直後は Application 未生成のため、短時間待機して Context を取得する。
-        var app = knownContext ?: currentHostApplication()
-        var attempts = 0
-        while (app == null && attempts < REPORT_CONTEXT_MAX_RETRIES) {
-            attempts++
+        val app = knownContext ?: currentHostApplication() ?: retryHostApplication() ?: return
+        GuardStatusProvider.reportFromHost(app, state)
+    }
+
+    /** onPackageReady 直後に未生成の Application をバックグラウンドで短時間だけ待つ。 */
+    private inline fun retryHostApplication(isCurrent: () -> Boolean = { true }): Application? {
+        repeat(REPORT_CONTEXT_MAX_RETRIES) {
+            if (!isCurrent()) return null
             try {
                 Thread.sleep(REPORT_CONTEXT_RETRY_MS)
             } catch (_: InterruptedException) {
-                return
+                return null
             }
-            app = currentHostApplication()
+            currentHostApplication()?.let { return it }
         }
-        if (app != null) {
-            GuardStatusProvider.reportFromHost(app, state)
-        }
+        return null
     }
 
     private fun resolveHostVersionCode(appInfo: ApplicationInfo): Long {

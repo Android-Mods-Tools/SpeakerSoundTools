@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import dev.ryuya.xposedkit.CrashGuardPolicy
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -15,6 +16,9 @@ import java.util.Properties
 
 /**
  * 連続クラッシュ発生時にフックを自動抑止するホスト側ファイルベースのクラッシュガード。
+ * ストライク上限と判定時間は [CrashGuardPolicy] の共通定数を使う。
+ * 正常終了時の暫定加算を取り消し、起動完了後のクラッシュも検出できるよう、
+ * [ApplicationExitInfo] と前回の起動記録を照合する処理を独自に重ねている。
  * モジュール版・ホスト APK 版・OS ビルド指紋の変化、または GUI リセットエポック更新で自動復帰する。
  * ホストプロセス自身の DE ストレージ配下の専用サブディレクトリに同期書込（fd.sync）を行う。
  */
@@ -141,8 +145,8 @@ internal class CrashGuard(
         internal const val KEY_RESET_EPOCH = "reset_epoch"
         internal const val STORAGE_SUBDIR = "speaker_sound_tools"
         internal const val STATE_FILE_NAME = "crash_guard.properties"
-        internal const val MAX_STRIKES = 3
-        internal const val STRIKE_WINDOW_MS = 600_000L
+        internal const val MAX_STRIKES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
+        internal const val STRIKE_WINDOW_MS = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
 
         internal fun safeMyPid(): Int = runCatching { Process.myPid() }.getOrDefault(0)
 
