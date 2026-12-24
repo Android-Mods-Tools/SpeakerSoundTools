@@ -9,6 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.HookTransaction
+import dev.ryuya.xposedkit.HotReloadGate
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -17,8 +21,8 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.io.File
 import java.lang.reflect.Method
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -45,91 +49,117 @@ class DaxHook : XposedModule() {
         val dataDir: String?,
     )
 
+    internal var processNameProvider: () -> String? = { runCatching { Application.getProcessName() }.getOrNull() }
+    internal var isolatedProcessProvider: () -> Boolean = {
+        runCatching { ProcessGuards.isIsolatedProcess() }.getOrDefault(false)
+    }
+    internal var remotePreferencesProvider: (String) -> SharedPreferences = { name -> getRemotePreferences(name) }
+    internal var mainThreadPoster: (Runnable) -> Unit = { task -> Handler(Looper.getMainLooper()).post(task) }
+
+    private val hotReloadGate = HotReloadGate { error -> logWarn("HotReloadGate retire action failed", error) }
+    private val lifecycleRegistered = AtomicBoolean(false)
+    private val resourcesRetired = AtomicBoolean(false)
+    private val pendingOldHooks = PendingOldHooks { error -> logWarn("Failed to unhook previous generation hook", error) }
     private var uiLoader: ClassLoader? = null
     private var uiEnv: HostEnv? = null
     private val hookLock = Any()
-    private val activeHandles = mutableListOf<HookHandle>()
+    private var activeHandles = emptyList<HookHandle>()
     private var attachHookHandle: HookHandle? = null
     private val sessionCounter = AtomicLong(0L)
     @Volatile
     private var deoptSession: AutoDeoptSession? = null
     private var pendingHealthCheck: ScheduledFuture<*>? = null
-    private val healthScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "SpeakerSoundTools-Health").apply { isDaemon = true }
-    }
+    private var healthScheduler: ScheduledThreadPoolExecutor? = null
+    private var schedulerShutdown = false
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.isFirstPackage && param.packageName == DOLBY_UI &&
-            Application.getProcessName() == DOLBY_UI
-        ) {
-            runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
-            val appInfo = param.applicationInfo
-            val env = HostEnv(
-                sourceDir = appInfo.sourceDir,
-                splitSourceDirs = appInfo.splitSourceDirs?.filterNotNull().orEmpty(),
-                hostVersionCode = resolveHostVersionCode(appInfo),
-                deviceProtectedDataDir = appInfo.deviceProtectedDataDir,
-                dataDir = appInfo.dataDir,
-            )
-            install(param.classLoader, env)
-        }
+        if (param.packageName != DOLBY_UI) return
+        val eligible = ProcessGuards.isEligibleAppProcess(
+            packageName = param.packageName,
+            processName = processNameProvider(),
+            isFirstPackage = param.isFirstPackage,
+            requireMainProcess = true,
+            isolated = isolatedProcessProvider(),
+        )
+        if (!eligible) return
+
+        runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
+        val appInfo = param.applicationInfo
+        val env = HostEnv(
+            sourceDir = appInfo.sourceDir,
+            splitSourceDirs = appInfo.splitSourceDirs?.filterNotNull().orEmpty(),
+            hostVersionCode = resolveHostVersionCode(appInfo),
+            deviceProtectedDataDir = appInfo.deviceProtectedDataDir,
+            dataDir = appInfo.dataDir,
+        )
+        install(param.classLoader, env)
+    }
+
+    private fun ensureLifecycleTracking() {
+        if (!lifecycleRegistered.compareAndSet(false, true)) return
+        hotReloadGate.track()
+        hotReloadGate.addRetireAction { retireResources() }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        val loader = uiLoader ?: return Application.getProcessName() == DAX_SERVICE
-        val env = uiEnv
-        val cancelSession = Runnable { invalidateSession() }
-        param.setSavedInstanceState(
-            arrayOf<Any?>(
-                loader,
-                env?.sourceDir,
-                env?.splitSourceDirs?.toTypedArray(),
-                env?.hostVersionCode,
-                env?.deviceProtectedDataDir,
-                env?.dataDir,
-                cancelSession,
-            ),
-        )
-        return true
+        val (loader, env) = synchronized(hookLock) { uiLoader to uiEnv }
+        if (loader == null) {
+            if (processNameProvider() != DAX_SERVICE) return false
+            retireResources()
+            return true
+        }
+        return hotReloadGate.tryRetire {
+            param.setSavedInstanceState(
+                arrayOf<Any?>(
+                    loader,
+                    env?.sourceDir,
+                    env?.splitSourceDirs?.toTypedArray(),
+                    env?.hostVersionCode,
+                    env?.deviceProtectedDataDir,
+                    env?.dataDir,
+                    Runnable { retireResources() },
+                ),
+            )
+        }
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
-        if (Application.getProcessName() == DAX_SERVICE) {
-            val legacyState = param.savedInstanceState as? Array<*>
-            param.oldHookHandles.forEach { it.unhook() }
-            val releaseSuppression = legacyState?.getOrNull(2) as? Runnable
-            if (releaseSuppression != null) Handler(Looper.getMainLooper()).post(releaseSuppression)
-            return
-        }
-        runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
-        val state = param.savedInstanceState
-        val stateArray = state as? Array<*>
-        // 旧インスタンスのタイマー、照合待ちのフック、最適化解除を停止する。
-        (stateArray?.getOrNull(6) as? Runnable)?.run()
-        val loader = when (state) {
-            is Array<*> -> state.getOrNull(0) as? ClassLoader
-            is ClassLoader -> state
-            else -> null
-        } ?: return
-        val sourceDir = stateArray?.getOrNull(1) as? String
-        val splits = (stateArray?.getOrNull(2) as? Array<*>)?.mapNotNull { it as? String }.orEmpty()
-        val hostVersionCode = (stateArray?.getOrNull(3) as? Long) ?: 0L
-        val deDataDir = stateArray?.getOrNull(4) as? String
-        val dataDir = stateArray?.getOrNull(5) as? String
-        val env = HostEnv(sourceDir, splits, hostVersionCode, deDataDir, dataDir)
-        synchronized(hookLock) {
-            // 差し替え成功時だけでなく、保護による停止時にも旧フックを解除する。
-            activeHandles.addAll(param.oldHookHandles)
+        pendingOldHooks.track(param.oldHookHandles)
+        pendingOldHooks.unhookAfter {
+            val state = param.savedInstanceState
+            val stateArray = state as? Array<*>
+            if (processNameProvider() == DAX_SERVICE) {
+                pendingOldHooks.unhookAll()
+                val releaseSuppression = stateArray?.getOrNull(2) as? Runnable
+                if (releaseSuppression != null) mainThreadPoster(releaseSuppression)
+                return
+            }
+            runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
+            // 退避時に自ら停止しない旧バージョンのセッションにも対応する。
+            (stateArray?.getOrNull(6) as? Runnable)?.run()
+            val loader = when (state) {
+                is Array<*> -> state.getOrNull(0) as? ClassLoader
+                is ClassLoader -> state
+                else -> null
+            } ?: return
+            val sourceDir = stateArray?.getOrNull(1) as? String
+            val splits = (stateArray?.getOrNull(2) as? Array<*>)?.mapNotNull { it as? String }.orEmpty()
+            val hostVersionCode = (stateArray?.getOrNull(3) as? Long) ?: 0L
+            val deDataDir = stateArray?.getOrNull(4) as? String
+            val dataDir = stateArray?.getOrNull(5) as? String
+            val env = HostEnv(sourceDir, splits, hostVersionCode, deDataDir, dataDir)
             install(loader, env)
         }
     }
 
     private fun install(loader: ClassLoader, env: HostEnv): Boolean = synchronized(hookLock) {
+        if (hotReloadGate.isRetired || schedulerShutdown) return false
+        ensureLifecycleTracking()
         val sessionId = invalidateSession()
         uiLoader = loader
         uiEnv = env
 
-        val guardRemotePrefs = runCatching { getRemotePreferences(CrashGuard.PREFS_NAME) }.getOrNull()
+        val guardRemotePrefs = runCatching { remotePreferencesProvider(CrashGuard.PREFS_NAME) }.getOrNull()
         val resetEpoch = CrashGuard.readResetEpoch(guardRemotePrefs)
         val storageDir = CrashGuard.hostStorageDir(env.deviceProtectedDataDir, env.dataDir)
         val guardFile = storageDir?.let { File(it, CrashGuard.STATE_FILE_NAME) }
@@ -187,21 +217,23 @@ class DaxHook : XposedModule() {
             val handled = AtomicBoolean(false)
             val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
             attachHookHandle = hook(attach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                val result = chain.proceed()
-                if (handled.compareAndSet(false, true)) {
-                    synchronized(hookLock) {
-                        if (sessionCounter.get() == sessionId) {
-                            unhookAttach()
-                            val context = (chain.thisObject as? Context) ?: (chain.getArg(0) as? Context)
-                            if (context != null) onAttached(context)
+                hotReloadGate.invoke(chain) {
+                    val result = chain.proceed()
+                    if (handled.compareAndSet(false, true)) {
+                        synchronized(hookLock) {
+                            if (sessionCounter.get() == sessionId) {
+                                unhookAttach()
+                                val context = (chain.thisObject as? Context) ?: (chain.getArg(0) as? Context)
+                                if (context != null) onAttached(context)
+                            }
                         }
                     }
+                    result
                 }
-                result
             }
             true
         }.getOrElse { error ->
-            Log.w(TAG, "Could not hook Application.attach for CrashGuard", error)
+            logWarn("Could not hook Application.attach for CrashGuard", error)
             false
         }
 
@@ -212,20 +244,29 @@ class DaxHook : XposedModule() {
 
     private fun invalidateSession(): Long = synchronized(hookLock) {
         val sessionId = sessionCounter.incrementAndGet()
-        deoptSession?.retire()
+        runCatching { deoptSession?.retire() }.onFailure { logWarn("Could not retire deoptimization", it) }
         deoptSession = null
         unhookAttach()
-        pendingHealthCheck?.cancel(false)
+        runCatching { pendingHealthCheck?.cancel(false) }.onFailure { logWarn("Could not cancel health check", it) }
         pendingHealthCheck = null
         sessionId
+    }
+
+    /** 保存した互換用の停止処理からも呼ばれるため、世代ごとに一度だけ解放する。 */
+    private fun retireResources() {
+        if (!resourcesRetired.compareAndSet(false, true)) return
+        invalidateSession()
+        shutdownHealthScheduler()
+        DexFeatureCache.shutdownBackgroundScanner()
+        pendingOldHooks.unhookAll()
     }
 
     /** 遅れて届いた解析結果やタイマーによる再導入・上書きを防ぐ。 */
     private fun blockHooks(state: CrashGuard.State, context: Context? = null) {
         invalidateSession()
         activeHandles.forEach { handle -> runCatching { handle.unhook() } }
-        activeHandles.clear()
-        Log.w(TAG, "CrashGuard active; skipping hooks until next version or manual reset")
+        activeHandles = emptyList()
+        logWarn("CrashGuard active; skipping hooks until next version or manual reset")
         reportGuardStatusAsync(state, context)
     }
 
@@ -237,11 +278,11 @@ class DaxHook : XposedModule() {
         guard: CrashGuard?,
         resetEpoch: Long,
     ): Boolean {
-        val preferences = runCatching { getRemotePreferences(CONFIG) }.getOrElse { error ->
-            Log.w(TAG, "Could not open remote preferences", error)
+        val preferences = runCatching { remotePreferencesProvider(CONFIG) }.getOrElse { error ->
+            logWarn("Could not open remote preferences", error)
             return false
         }
-        val dexRemotePrefs = runCatching { getRemotePreferences(DexFeatureCache.PREFS_NAME) }.getOrNull()
+        val dexRemotePrefs = runCatching { remotePreferencesProvider(DexFeatureCache.PREFS_NAME) }.getOrNull()
 
         val target = env.sourceDir?.takeIf { it.isNotBlank() }?.let { source ->
             DexFeatureCache.ApkTarget(
@@ -261,28 +302,27 @@ class DaxHook : XposedModule() {
         val installedNow = applyHooks(loader, preferences, initialFeatures, sessionId)
         if (installedNow) {
             scheduleHealthCheck(sessionId, guard, resetEpoch)
-            Log.i(
-                TAG,
+            logInfo(
                 "Dolby speaker toggle hook ready build=${BuildConfig.VERSION_CODE} cached=${cachedFeatures != null}",
             )
         }
 
         // キャッシュミス時はメインスレッドをブロックせずバックグラウンドで 1 回のみ DexKit 解析を行う。
-        if (cachedFeatures == null && target != null && fingerprint != null) {
+        if (!hotReloadGate.isRetired && cachedFeatures == null && target != null && fingerprint != null) {
             DexFeatureCache.resolveAllInBackground(target, cacheFile, fingerprint) { resolved ->
-                if (sessionCounter.get() != sessionId) return@resolveAllInBackground
+                if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@resolveAllInBackground
                 val symbolsDiffer = resolved.speakerToggle != initialFeatures.speakerToggle ||
                     resolved.advancedProfiles != initialFeatures.advancedProfiles
                 if (!installedNow || symbolsDiffer) {
-                    Handler(Looper.getMainLooper()).post {
+                    mainThreadPoster(Runnable {
                         synchronized(hookLock) {
-                            if (sessionCounter.get() != sessionId) return@post
+                            if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@Runnable
                             if (applyHooks(loader, preferences, resolved, sessionId)) {
                                 scheduleHealthCheck(sessionId, guard, resetEpoch)
-                                Log.i(TAG, "Dolby hooks applied from background DexKit resolution")
+                                logInfo("Dolby hooks applied from background DexKit resolution")
                             }
                         }
-                    }
+                    })
                 }
             }
         }
@@ -295,8 +335,8 @@ class DaxHook : XposedModule() {
         features: DexFeatureCache.ResolvedFeatures,
         sessionId: Long,
     ): Boolean {
-        val newHandles = mutableListOf<HookHandle>()
-        runCatching {
+        val tx = HookTransaction { error -> logWarn("Hook rollback failed", error) }
+        try {
             val symbols = features.speakerToggle
             val provider = loader.loadClass(symbols.providerClass)
             val settings = loader.loadClass(symbols.settingsClass)
@@ -316,81 +356,99 @@ class DaxHook : XposedModule() {
                 settings.getDeclaredMethod(symbols.settingsMethod, Context::class.java),
             )) {
                 check(guardMethod.returnType == Boolean::class.javaPrimitiveType)
-                newHandles += hook(guardMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    if (manualMode()) false else chain.proceed()
-                }
-            }
-            newHandles += hook(
-                audio.getDeclaredMethod(
-                    symbols.setAlwaysActiveMethod,
-                    Context::class.java,
-                    Boolean::class.javaPrimitiveType,
-                ),
-            ).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (manualMode() && chain.getArg(1) == false) {
-                    discardAutomaticSnapshot(chain.getArg(0) as Context)
-                }
-                chain.proceed()
-            }
-            newHandles += hook(audio.getDeclaredMethod(symbols.setMotoAudioMethod, Boolean::class.javaPrimitiveType))
-                .setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    val result = chain.proceed()
-                    if (result == true && manualMode()) {
-                        (audioContext.get(chain.thisObject) as? Context)?.let(::discardAutomaticSnapshot)
-                    }
-                    result
-                }
-
-            newHandles += installProfileHooks(loader, features.advancedProfiles) {
-                preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
-            }
-        }.getOrElse { error ->
-            newHandles.forEach { handle -> runCatching { handle.unhook() } }
-            Log.w(TAG, "Unsupported Dolby settings screen", error)
-            return false
-        }
-
-        synchronized(hookLock) {
-            val previousHandles = activeHandles.toList()
-            activeHandles.clear()
-            activeHandles.addAll(newHandles)
-            previousHandles.forEach { handle -> runCatching { handle.unhook() } }
-
-            deoptSession?.retire()
-            runCatching {
-                // 登録済みのハンドルから集め、詳細プロファイルの登録失敗時に解除したメソッドは含めない。
-                val hookedMethods = newHandles.mapNotNull { it.executable as? Method }
-                val session = AutoDeoptSession(
-                    module = this,
-                    loader = loader,
-                    moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
-                    moduleVersion = BuildConfig.VERSION_CODE,
-                    feature = "dolby_ui",
-                    logTag = TAG,
+                tx.addHook(
+                    hook(guardMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        hotReloadGate.invoke(chain) {
+                            if (manualMode()) false else chain.proceed()
+                        }
+                    },
                 )
-                session.recordAll(hookedMethods)
-                session.deoptimizeClassesSync(*hookedMethods.map { it.declaringClass }.distinct().toTypedArray())
-                deoptSession = session
-                scheduleDeoptWhenContextReady(sessionId, session)
-            }.onFailure { error ->
-                // 最適化解除に失敗しても、登録済みのフックは維持する。
-                deoptSession = null
-                Log.w(TAG, "Could not start Dolby UI deoptimization", error)
             }
+            val setAlwaysActive = audio.getDeclaredMethod(
+                symbols.setAlwaysActiveMethod,
+                Context::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
+            tx.addHook(
+                hook(setAlwaysActive).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        if (manualMode() && chain.getArg(1) == false) {
+                            discardAutomaticSnapshot(chain.getArg(0) as Context)
+                        }
+                        chain.proceed()
+                    }
+                },
+            )
+            val setMotoAudio = audio.getDeclaredMethod(symbols.setMotoAudioMethod, Boolean::class.javaPrimitiveType)
+            tx.addHook(
+                hook(setMotoAudio).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        val result = chain.proceed()
+                        if (result == true && manualMode()) {
+                            (audioContext.get(chain.thisObject) as? Context)?.let(::discardAutomaticSnapshot)
+                        }
+                        result
+                    }
+                },
+            )
+
+            installProfileHooks(loader, features.advancedProfiles) {
+                preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
+            }.forEach { tx.addHook(it) }
+
+            synchronized(hookLock) {
+                if (sessionCounter.get() != sessionId || hotReloadGate.isRetired) return false
+                val newHandles = tx.commit()
+                val previousHandles = activeHandles
+                activeHandles = newHandles
+                previousHandles.forEach { handle -> runCatching { handle.unhook() } }
+                pendingOldHooks.unhookAll()
+                startDeoptSession(loader, sessionId, newHandles)
+            }
+            return true
+        } catch (error: Throwable) {
+            logWarn("Unsupported Dolby settings screen", error)
+            return false
+        } finally {
+            tx.rollback()
         }
-        return true
+    }
+
+    private fun startDeoptSession(loader: ClassLoader, sessionId: Long, newHandles: List<HookHandle>) {
+        runCatching {
+            deoptSession?.retire()
+            // 登録済みのハンドルから集め、詳細プロファイルの登録失敗時に解除したメソッドは含めない。
+            val hookedMethods = newHandles.mapNotNull { it.executable as? Method }
+            val session = AutoDeoptSession(
+                module = this,
+                loader = loader,
+                moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
+                moduleVersion = BuildConfig.VERSION_CODE,
+                feature = "dolby_ui",
+                logTag = TAG,
+            )
+            session.recordAll(hookedMethods)
+            session.deoptimizeClassesSync(*hookedMethods.map { it.declaringClass }.distinct().toTypedArray())
+            deoptSession = session
+            scheduleDeoptWhenContextReady(sessionId, session)
+        }.onFailure { error ->
+            // 最適化解除に失敗しても、登録済みのフックは維持する。
+            deoptSession = null
+            logWarn("Could not start Dolby UI deoptimization", error)
+        }
     }
 
     /** 呼び出し元の解析は、ホストの Application を取得でき次第、専用スレッドで開始する。 */
     private fun scheduleDeoptWhenContextReady(sessionId: Long, session: AutoDeoptSession) {
+        // 同じ世代でも DexKit の解析結果でフックが差し替わることがある。
+        fun isCurrent() = !hotReloadGate.isRetired && sessionCounter.get() == sessionId && deoptSession === session
+        if (!isCurrent()) return
         currentHostApplication()?.let { app ->
             session.scheduleCallGraph(app)
             return
         }
-        healthScheduler.execute {
-            // 同じ世代でも DexKit の解析結果でフックが差し替わることがある。
-            fun isCurrent() = sessionCounter.get() == sessionId && deoptSession === session
-            val app = retryHostApplication(::isCurrent) ?: return@execute
+        executeOnHealthScheduler {
+            val app = retryHostApplication(::isCurrent) ?: return@executeOnHealthScheduler
             if (isCurrent()) session.scheduleCallGraph(app)
         }
     }
@@ -400,8 +458,8 @@ class DaxHook : XposedModule() {
         symbols: DexFeatureCache.AdvancedProfileSymbols,
         showProfiles: () -> Boolean,
     ): List<HookHandle> {
-        val handles = mutableListOf<HookHandle>()
-        runCatching {
+        val profileTx = HookTransaction { error -> logWarn("Profile hook rollback failed", error) }
+        try {
             val settings = loader.loadClass(symbols.persistentSettingsClass)
             val blockMonoProfiles = settings.getDeclaredMethod(symbols.disableMonoMethod, Context::class.java)
             val debugMode = settings.getDeclaredMethod(symbols.devDebugMethod, Context::class.java)
@@ -412,70 +470,126 @@ class DaxHook : XposedModule() {
             val restoreProfile = deviceRepository.getDeclaredMethod(symbols.defaultActiveProfileMethod, device)
             val restoringProfile = ThreadLocal<Boolean>()
 
-            handles += hook(blockMonoProfiles).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (showProfiles()) false else chain.proceed()
-            }
-            handles += hook(updateEditButtons).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (showProfiles() && chain.getArg(0) == false) {
-                    chain.proceed(arrayOf<Any?>(true))
-                } else {
-                    chain.proceed()
-                }
-            }
-            handles += hook(debugMode).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (restoringProfile.get() == true) true else chain.proceed()
-            }
-            handles += hook(restoreProfile).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                // 標準のデバッグフラグを利用してルート初期化時にカスタム選択を維持する。
-                if (!showProfiles() || restoringProfile.get() == true) {
-                    chain.proceed()
-                } else {
-                    restoringProfile.set(true)
-                    try {
-                        chain.proceed()
-                    } finally {
-                        restoringProfile.remove()
+            profileTx.addHook(
+                hook(blockMonoProfiles).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        if (showProfiles()) false else chain.proceed()
                     }
-                }
-            }
-            Log.i(TAG, "Dolby advanced profile hooks ready")
-        }.onFailure { error ->
-            handles.forEach { handle -> runCatching { handle.unhook() } }
-            handles.clear()
-            Log.w(TAG, "Unsupported Dolby profile settings", error)
+                },
+            )
+            profileTx.addHook(
+                hook(updateEditButtons).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        if (showProfiles() && chain.getArg(0) == false) {
+                            chain.proceed(arrayOf<Any?>(true))
+                        } else {
+                            chain.proceed()
+                        }
+                    }
+                },
+            )
+            profileTx.addHook(
+                hook(debugMode).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        if (restoringProfile.get() == true) true else chain.proceed()
+                    }
+                },
+            )
+            profileTx.addHook(
+                hook(restoreProfile).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                    hotReloadGate.invoke(chain) {
+                        // 標準のデバッグフラグを利用してルート初期化時にカスタム選択を維持する。
+                        if (!showProfiles() || restoringProfile.get() == true) {
+                            chain.proceed()
+                        } else {
+                            restoringProfile.set(true)
+                            try {
+                                chain.proceed()
+                            } finally {
+                                restoringProfile.remove()
+                            }
+                        }
+                    }
+                },
+            )
+            logInfo("Dolby advanced profile hooks ready")
+            return profileTx.commit()
+        } catch (error: Throwable) {
+            logWarn("Unsupported Dolby profile settings", error)
+            return emptyList()
+        } finally {
+            profileTx.rollback()
         }
-        return handles
+    }
+
+    private fun obtainHealthSchedulerLocked(): ScheduledThreadPoolExecutor? {
+        if (schedulerShutdown || hotReloadGate.isRetired) return null
+        healthScheduler?.takeUnless { it.isShutdown }?.let { return it }
+        return ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "SpeakerSoundTools-Health").apply { isDaemon = true }
+        }.apply {
+            setKeepAliveTime(30L, TimeUnit.SECONDS)
+            allowCoreThreadTimeOut(true)
+            removeOnCancelPolicy = true
+            executeExistingDelayedTasksAfterShutdownPolicy = false
+            continueExistingPeriodicTasksAfterShutdownPolicy = false
+            healthScheduler = this
+        }
+    }
+
+    private fun shutdownHealthScheduler() {
+        val scheduler = synchronized(hookLock) {
+            schedulerShutdown = true
+            val current = healthScheduler
+            healthScheduler = null
+            current
+        }
+        runCatching { scheduler?.shutdownNow() }
+    }
+
+    private fun executeOnHealthScheduler(task: () -> Unit) {
+        val scheduler = synchronized(hookLock) { obtainHealthSchedulerLocked() } ?: return
+        runCatching {
+            scheduler.execute {
+                if (!hotReloadGate.isRetired) task()
+            }
+        }.onFailure { logWarn("Could not submit health scheduler task", it) }
     }
 
     /** 起動安定確認のため一定時間経過後にバックグラウンドで markHealthy() を実行する。 */
     private fun scheduleHealthCheck(sessionId: Long, guard: CrashGuard?, resetEpoch: Long) {
         if (guard == null) return
         synchronized(hookLock) {
+            if (sessionCounter.get() != sessionId) return
+            val scheduler = obtainHealthSchedulerLocked() ?: return
             pendingHealthCheck?.cancel(false)
-            pendingHealthCheck = healthScheduler.schedule({
-                val healthyState = synchronized(hookLock) {
-                    if (sessionCounter.get() != sessionId) return@schedule
-                    guard.markHealthy(resetEpoch)
-                }
-                reportGuardStatusNow(healthyState)
-                Log.i(TAG, "CrashGuard marked healthy after ${HEALTHY_DELAY_SECONDS}s stability window")
-            }, HEALTHY_DELAY_SECONDS, TimeUnit.SECONDS)
+            pendingHealthCheck = runCatching {
+                scheduler.schedule({
+                    val healthyState = synchronized(hookLock) {
+                        if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@schedule
+                        guard.markHealthy(resetEpoch)
+                    }
+                    reportGuardStatusNow(healthyState)
+                    logInfo("CrashGuard marked healthy after ${HEALTHY_DELAY_SECONDS}s stability window")
+                }, HEALTHY_DELAY_SECONDS, TimeUnit.SECONDS)
+            }.onFailure { logWarn("Could not schedule health check", it) }.getOrNull()
         }
     }
 
     private fun reportGuardStatusAsync(state: CrashGuard.State, knownContext: Context? = null) {
-        healthScheduler.execute {
+        executeOnHealthScheduler {
             reportGuardStatusNow(state, knownContext)
         }
     }
 
     private fun reportGuardStatusNow(state: CrashGuard.State, knownContext: Context? = null) {
-        val app = knownContext ?: currentHostApplication() ?: retryHostApplication() ?: return
-        GuardStatusProvider.reportFromHost(app, state)
+        if (hotReloadGate.isRetired) return
+        val app = knownContext ?: currentHostApplication() ?: retryHostApplication { !hotReloadGate.isRetired } ?: return
+        if (!hotReloadGate.isRetired) GuardStatusProvider.reportFromHost(app, state)
     }
 
     /** onPackageReady 直後に未生成の Application をバックグラウンドで短時間だけ待つ。 */
-    private inline fun retryHostApplication(isCurrent: () -> Boolean = { true }): Application? {
+    private inline fun retryHostApplication(isCurrent: () -> Boolean): Application? {
         repeat(REPORT_CONTEXT_MAX_RETRIES) {
             if (!isCurrent()) return null
             try {
@@ -483,6 +597,7 @@ class DaxHook : XposedModule() {
             } catch (_: InterruptedException) {
                 return null
             }
+            if (!isCurrent()) return null
             currentHostApplication()?.let { return it }
         }
         return null
@@ -508,6 +623,31 @@ class DaxHook : XposedModule() {
         val activityThread = Class.forName("android.app.ActivityThread")
         activityThread.getMethod("currentApplication").invoke(null) as? Application
     }.getOrNull()
+
+    internal fun ensureHealthSchedulerForTest(): ScheduledThreadPoolExecutor? =
+        synchronized(hookLock) { obtainHealthSchedulerLocked() }
+
+    internal fun currentHealthSchedulerForTest(): ScheduledThreadPoolExecutor? =
+        synchronized(hookLock) { healthScheduler }
+
+    internal fun hotReloadGateForTest(): HotReloadGate = hotReloadGate
+
+    internal fun seedLoadedStateForTest(loader: ClassLoader) {
+        synchronized(hookLock) {
+            ensureLifecycleTracking()
+            uiLoader = loader
+        }
+    }
+
+    private fun logInfo(message: String) {
+        runCatching { Log.i(TAG, message) }
+    }
+
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching {
+            if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
+        }
+    }
 
     private companion object {
         const val HEALTHY_DELAY_SECONDS = 20L

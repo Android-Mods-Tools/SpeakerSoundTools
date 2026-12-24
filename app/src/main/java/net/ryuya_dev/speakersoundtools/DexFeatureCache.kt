@@ -12,7 +12,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Properties
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.luckypray.dexkit.DexKitBridge
@@ -122,9 +124,33 @@ internal object DexFeatureCache {
 
     private val scanLock = Any()
     private val inFlightFingerprints = mutableSetOf<String>()
-    private val backgroundScanner = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "SpeakerSoundTools-DexKit").apply { isDaemon = true }
+    private var backgroundScanner: ThreadPoolExecutor? = null
+
+    private fun obtainBackgroundScannerLocked(): ThreadPoolExecutor {
+        backgroundScanner?.takeUnless { it.isShutdown }?.let { return it }
+        return ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
+            Thread(runnable, "SpeakerSoundTools-DexKit").apply { isDaemon = true }
+        }.apply {
+            allowCoreThreadTimeOut(true)
+            backgroundScanner = this
+        }
     }
+
+    internal fun shutdownBackgroundScanner() {
+        val executor = synchronized(scanLock) {
+            val current = backgroundScanner
+            backgroundScanner = null
+            inFlightFingerprints.clear()
+            current
+        }
+        runCatching { executor?.shutdownNow() }
+    }
+
+    internal fun obtainBackgroundScannerForTest(): ThreadPoolExecutor =
+        synchronized(scanLock) { obtainBackgroundScannerLocked() }
+
+    internal fun currentBackgroundScannerForTest(): ThreadPoolExecutor? =
+        synchronized(scanLock) { backgroundScanner }
 
     /** モジュール自身の ApplicationInfo からネイティブライブラリ探索元を設定する。 */
     internal fun configureModule(moduleInfo: ApplicationInfo?) {
@@ -280,29 +306,40 @@ internal object DexFeatureCache {
     ) {
         synchronized(scanLock) {
             if (!inFlightFingerprints.add(fingerprint)) return
-        }
-        backgroundScanner.execute {
             try {
-                // 先行スキャンがすでにファイルへ書き終わっていれば再スキャンを避ける。
-                if (cacheFile != null) {
-                    readBundleFromFile(cacheFile, fingerprint)?.let { cached ->
-                        onResolved(cached)
-                        return@execute
+                val executor = obtainBackgroundScannerLocked()
+                executor.execute {
+                    try {
+                        if (Thread.currentThread().isInterrupted) return@execute
+                        val features = resolveInWorker(target, cacheFile, fingerprint) ?: return@execute
+                        if (synchronized(scanLock) { backgroundScanner !== executor }) return@execute
+                        if (Thread.currentThread().isInterrupted) return@execute
+                        onResolved(features)
+                    } finally {
+                        synchronized(scanLock) {
+                            // 退避前のワーカーが、再生成後の同じ指紋の登録を消さないようにする。
+                            if (backgroundScanner === executor) inFlightFingerprints.remove(fingerprint)
+                        }
                     }
                 }
-                val scanned = scanAllWithLazyBridge(target) ?: return@execute
-                if (cacheFile != null) {
-                    writeBundleToFile(cacheFile, fingerprint, scanned.speakerMap, scanned.profileMap)
-                }
-                val features = toResolvedFeatures(scanned.speakerMap, scanned.profileMap, fromCache = false)
-                logInfo("DexKit resolved 2 features in background for hv=${target.hostVersionCode}")
-                onResolved(features)
-            } finally {
-                synchronized(scanLock) {
-                    inFlightFingerprints.remove(fingerprint)
-                }
+            } catch (error: Throwable) {
+                inFlightFingerprints.remove(fingerprint)
+                logWarn("Could not schedule DexKit scan", error)
             }
         }
+    }
+
+    private fun resolveInWorker(target: ApkTarget, cacheFile: File?, fingerprint: String): ResolvedFeatures? {
+        // 先行スキャンがすでにファイルへ書き終わっていれば再スキャンを避ける。
+        if (cacheFile != null) readBundleFromFile(cacheFile, fingerprint)?.let { return it }
+        if (Thread.currentThread().isInterrupted) return null
+        val scanned = scanAllWithLazyBridge(target) ?: return null
+        if (Thread.currentThread().isInterrupted) return null
+        if (cacheFile != null) {
+            writeBundleToFile(cacheFile, fingerprint, scanned.speakerMap, scanned.profileMap)
+        }
+        logInfo("DexKit resolved 2 features in background for hv=${target.hostVersionCode}")
+        return toResolvedFeatures(scanned.speakerMap, scanned.profileMap, fromCache = false)
     }
 
     /**

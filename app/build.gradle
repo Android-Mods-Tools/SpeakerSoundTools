@@ -10,8 +10,8 @@ android {
         applicationId 'net.ryuya_dev.speakersoundtools'
         minSdk 36
         targetSdk 36
-        versionCode 16
-        versionName '0.1.15'
+        versionCode 17
+        versionName '0.1.16'
         ndk {
             // 64bit arm64-v8a 専用のため libdexkit.so 等の不要 ABI を除外して APK を軽量化
             abiFilters 'arm64-v8a'
@@ -19,6 +19,11 @@ android {
     }
     buildFeatures {
         buildConfig true
+    }
+    // xposed-runtime-kit のインライン関数に合わせて JVM のターゲットを統一する。
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
     androidResources {
         // 対応ロケール（英語・日本語）のみ保持し依存ライブラリの不要翻訳を除外
@@ -63,8 +68,9 @@ android {
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'io.github.libxposed:service:102.0.0'
-    implementation 'dev.ryuya.xposedkit:xposed-runtime-kit:0.1.0'
+    implementation 'dev.ryuya.xposedkit:xposed-runtime-kit:0.2.0'
     implementation 'com.google.android.material:material:1.14.0'
     implementation 'org.luckypray:dexkit:2.3.0'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'io.github.libxposed:api:102.0.0'
 }

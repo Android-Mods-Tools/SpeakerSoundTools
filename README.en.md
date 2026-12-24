@@ -23,5 +23,5 @@ An Xposed module that lets you toggle **Use audio effects** in the stock Dolby A
 ## Compatibility and license
 
 - **Tested device** — Verified on arrows Alpha M08 running Android 16. See the [implementation notes (Japanese)](docs/implementation.md) for details.
-- **Release build** — The build for `0.1.13` (`minSdk 36`, `targetSdk 36`, `compileSdk 37.2`) targets only `arm64-v8a` and includes only Japanese and English language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
+- **Release build** — The build for `0.1.16` (`minSdk 36`, `targetSdk 36`, `compileSdk 37.2`) targets only `arm64-v8a` and includes only Japanese and English language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
 - **Interface and licenses** — The app uses Material 3 and automatically applies Dynamic Color on supported devices. Tap **Open-source licenses** to view each license in full screen, then tap **Copy** to copy its text. This project is licensed under the [MIT License](LICENSE).
