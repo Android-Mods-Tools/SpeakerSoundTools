@@ -25,7 +25,7 @@ import java.util.Properties
 internal class CrashGuard(
     private val stateFile: File,
     private val moduleVersion: Int = BuildConfig.VERSION_CODE,
-    private val hostVersionCode: Long = 0L,
+    private var hostVersionCode: Long = 0L,
     private val osFingerprint: String = safeBuildFingerprint(),
     private val warnLogger: (String, Throwable?) -> Unit = ::defaultWarnLog,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -49,9 +49,11 @@ internal class CrashGuard(
         val resetEpoch: Long = 0L,
         val lastPid: Int = 0,
         val lastAttemptAtMs: Long = 0L,
+        val processStartElapsedMs: Long = 0L,
         val lastExitTimestamp: Long = 0L,
         val lastStrikeAtMs: Long = 0L,
         val pendingExitPid: Int = 0,
+        val pendingExitAttemptAtMs: Long = 0L,
         val provisionalStrikeAdded: Boolean = false,
         val previousStrikes: Int = 0,
         val previousStrikeAtMs: Long = 0L,
@@ -61,6 +63,7 @@ internal class CrashGuard(
     internal data class EnterResult(
         val allowed: Boolean,
         val state: State,
+        val persisted: Boolean,
     )
 
     /** 終了理由の照合結果。ブロックの解除と新規発生を区別する。 */
@@ -71,72 +74,93 @@ internal class CrashGuard(
         val newlyBlocked: Boolean = false,
     )
 
-    /** 起動時の記録を行い、許容回数内であれば allowed=true を返す。 */
+    // 保存できなかった場合も、この起動中はメモリ上の最新判定を優先する。
+    private var lastEntry: EnterResult? = null
+
+    private fun remember(previous: State, next: State): EnterResult {
+        val unchanged = next == previous && lastEntry?.persisted != false
+        val persisted = unchanged || writeState(stateFile, next, warnLogger)
+        return EnterResult(!next.blocked, next, persisted).also { lastEntry = it }
+    }
+
+    /** 終了履歴を取得できる場合は、照合後の最終状態だけを永続化する。 */
     @Synchronized
     fun enter(
         resetEpoch: Long = 0L,
         nowMs: Long = clock(),
         pid: Int = safeMyPid(),
+        processStartElapsedMs: Long = safeProcessStart(),
+        resolvedHostVersion: Long = hostVersionCode,
+        exitRecords: ((Int) -> List<ExitRecord>)? = null,
     ): EnterResult {
-        val current = readState(stateFile, warnLogger)
-        val (allowed, next) = evaluateEnter(
-            current = current,
-            moduleVersion = moduleVersion,
-            hostVersionCode = hostVersionCode,
-            osFingerprint = osFingerprint,
-            resetEpoch = resetEpoch,
-            nowMs = nowMs,
-            pid = pid,
+        if (resolvedHostVersion > 0L) hostVersionCode = resolvedHostVersion
+        val current = lastEntry?.takeUnless { it.persisted }?.state ?: readState(stateFile, warnLogger)
+        val (_, entered) = evaluateEnter(
+            current, moduleVersion, hostVersionCode, osFingerprint, resetEpoch, nowMs, pid, processStartElapsedMs,
         )
-        writeState(stateFile, next, warnLogger)
-        return EnterResult(allowed = allowed, state = next)
+        val targetPid = entered.pendingExitPid
+        val next = if (exitRecords != null && targetPid > 0 && targetPid != pid) {
+            val result = evaluateReconcile(entered, exitRecords(targetPid), currentPid = pid, nowMs = nowMs)
+            if (entered.blocked && !result.rolledBackBlock && !result.state.blocked) entered else result.state
+        } else {
+            entered
+        }
+        return remember(current, next)
     }
 
-    /** ホストのコンテキストを取得できた時点で前回の終了理由を確認する。 */
-    fun reconcilePreviousExit(
-        context: Context,
-        currentPid: Int = safeMyPid(),
-        resetEpoch: Long = 0L,
-        nowMs: Long = clock(),
-    ): ReconcileResult = reconcilePreviousExit(collectExitRecords(context), currentPid, resetEpoch, nowMs)
-
+    /** 後から判明したホスト版を補い、今回の起動判定に対して一度だけ照合する。 */
     @Synchronized
     fun reconcilePreviousExit(
         exitRecords: List<ExitRecord>,
         currentPid: Int = safeMyPid(),
         resetEpoch: Long = 0L,
         nowMs: Long = clock(),
+        resolvedHostVersion: Long = hostVersionCode,
     ): ReconcileResult {
-        val current = readState(stateFile, warnLogger)
+        val entry = checkNotNull(lastEntry)
+        val current = entry.state
+        val confirmed = if (current.hostVersionCode == 0L && resolvedHostVersion > 0L) {
+            hostVersionCode = resolvedHostVersion
+            current.copy(hostVersionCode = resolvedHostVersion)
+        } else current
         val result = evaluateReconcile(
-            current, exitRecords, moduleVersion, hostVersionCode, osFingerprint, currentPid, resetEpoch, nowMs,
+            confirmed, exitRecords, moduleVersion, hostVersionCode, osFingerprint, currentPid, resetEpoch, nowMs,
         )
-        if (result.state != current) writeState(stateFile, result.state, warnLogger)
+        remember(current, result.state)
         return result
     }
 
     /** 起動完了後のクラッシュも数えるため、時間窓内のストライクと起動情報を残す。 */
     @Synchronized
     fun markHealthy(resetEpoch: Long = 0L, nowMs: Long = clock()): State {
-        val current = readState(stateFile, warnLogger)
+        val current = lastEntry?.state ?: readState(stateFile, warnLogger)
         val healthy = evaluateHealthy(
             moduleVersion, hostVersionCode, osFingerprint, resetEpoch, current, nowMs,
         )
-        writeState(stateFile, healthy, warnLogger)
-        return healthy
+        return remember(current, healthy).state
     }
 
     /** 現在のバージョン・リセットエポック条件でクラッシュ保護がブロック状態かを返す。 */
     @Synchronized
-    fun isBlocked(resetEpoch: Long = 0L): Boolean {
-        val current = readState(stateFile, warnLogger)
-        return isEffectivelyBlocked(
-            state = current,
-            moduleVersion = moduleVersion,
-            hostVersionCode = hostVersionCode,
-            osFingerprint = osFingerprint,
-            resetEpoch = resetEpoch,
-        )
+    fun isBlocked(resetEpoch: Long = 0L): Boolean = isEffectivelyBlocked(
+        lastEntry?.state ?: readState(stateFile, warnLogger), moduleVersion, hostVersionCode, osFingerprint, resetEpoch,
+    )
+
+    /** 同じ接続では、保存失敗後に先行更新された設定キャッシュを解除判定に使わない。 */
+    internal class ResetEpochSession {
+        private var confirmed: Long? = null
+
+        fun read(prefs: SharedPreferences): Long {
+            confirmed?.let { return it }
+            return prefs.getLong(KEY_RESET_EPOCH, 0L).coerceAtLeast(0L).also { confirmed = it }
+        }
+
+        fun commit(prefs: SharedPreferences, reportedEpoch: Long, nowMs: Long = System.currentTimeMillis()): Long? {
+            val floor = maxOf(read(prefs), reportedEpoch)
+            val next = bumpResetEpoch(prefs, nowMs, floor) ?: return null
+            confirmed = next
+            return next
+        }
     }
 
     companion object {
@@ -150,10 +174,12 @@ internal class CrashGuard(
 
         internal fun safeMyPid(): Int = runCatching { Process.myPid() }.getOrDefault(0)
 
-        internal fun collectExitRecords(context: Context, maxNum: Int = 16): List<ExitRecord> =
+        private fun safeProcessStart(): Long = runCatching { Process.getStartElapsedRealtime() }.getOrDefault(0L)
+
+        internal fun collectExitRecords(context: Context, pid: Int, maxNum: Int = 16): List<ExitRecord> =
             runCatching {
                 val manager = context.getSystemService(ActivityManager::class.java) ?: return emptyList()
-                manager.getHistoricalProcessExitReasons(context.packageName, 0, maxNum).map {
+                manager.getHistoricalProcessExitReasons(context.packageName, pid, maxNum).map {
                     ExitRecord(it.pid, it.reason, it.importance, it.timestamp)
                 }
             }.getOrDefault(emptyList())
@@ -210,8 +236,11 @@ internal class CrashGuard(
         internal fun bumpResetEpoch(
             prefs: SharedPreferences,
             nowMs: Long = System.currentTimeMillis(),
+            minimumEpoch: Long = 0L,
         ): Long? {
-            val nextEpoch = maxOf(nowMs, readResetEpoch(prefs) + 1L)
+            val previous = maxOf(minimumEpoch, readResetEpoch(prefs))
+            if (previous == Long.MAX_VALUE) return null
+            val nextEpoch = maxOf(nowMs, previous + 1L)
             val committed = runCatching {
                 prefs.edit().putLong(KEY_RESET_EPOCH, nextEpoch).commit()
             }.getOrDefault(false)
@@ -224,15 +253,16 @@ internal class CrashGuard(
             osFingerprint: String,
             resetEpoch: Long,
         ): Boolean = this.moduleVersion == moduleVersion &&
-            this.hostVersionCode == hostVersionCode &&
+            (this.hostVersionCode <= 0L || hostVersionCode <= 0L || this.hostVersionCode == hostVersionCode) &&
             this.osFingerprint == osFingerprint &&
-            (resetEpoch <= 0L || this.resetEpoch == resetEpoch)
+            resetEpoch <= this.resetEpoch
 
         private fun State.strikesExpired(nowMs: Long): Boolean =
             isOutsideStrikeWindow(if (lastStrikeAtMs > 0L) lastStrikeAtMs else lastAttemptAtMs, nowMs)
 
         private fun State.clearPendingExit(): State = copy(
             pendingExitPid = 0,
+            pendingExitAttemptAtMs = 0L,
             provisionalStrikeAdded = false,
             previousStrikes = 0,
             previousStrikeAtMs = 0L,
@@ -247,6 +277,7 @@ internal class CrashGuard(
             resetEpoch: Long = 0L,
             nowMs: Long = 0L,
             pid: Int = 0,
+            processStartElapsedMs: Long = 0L,
         ): Pair<Boolean, State> {
             if (!current.matchesEnvironment(moduleVersion, hostVersionCode, osFingerprint, resetEpoch)) {
                 return true to State(
@@ -257,14 +288,24 @@ internal class CrashGuard(
                     inProgress = true,
                     lastPid = pid,
                     lastAttemptAtMs = nowMs,
+                    processStartElapsedMs = processStartElapsedMs,
                 )
             }
+            val knownVersion = hostVersionCode.takeIf { it > 0L } ?: current.hostVersionCode
+            val sameProcess = pid > 0 && current.lastPid == pid &&
+                (current.processStartElapsedMs <= 0L || processStartElapsedMs <= 0L ||
+                    current.processStartElapsedMs == processStartElapsedMs) &&
+                (nowMs <= 0L || current.lastAttemptAtMs <= nowMs)
+            if (sameProcess) return !current.blocked to current.copy(hostVersionCode = knownVersion)
             if (current.blocked) {
                 // 前回の照合前にプロセスが終了した場合は、元の照合対象を引き継ぐ。
                 if (current.provisionalStrikeAdded && current.pendingExitPid > 0 && current.pendingExitPid != pid) {
-                    return false to current.copy(lastPid = pid, lastAttemptAtMs = nowMs)
+                    return false to current.copy(
+                        hostVersionCode = knownVersion, lastPid = pid, lastAttemptAtMs = nowMs,
+                        processStartElapsedMs = processStartElapsedMs,
+                    )
                 }
-                return false to current.clearPendingExit().copy(inProgress = false)
+                return false to current.clearPendingExit().copy(hostVersionCode = knownVersion, inProgress = false)
             }
 
             val expired = current.strikesExpired(nowMs)
@@ -276,6 +317,8 @@ internal class CrashGuard(
             val nextStrikes = if (addProvisional) baseStrikes + 1 else baseStrikes
             val willBlock = nextStrikes >= MAX_STRIKES
             return !willBlock to current.copy(
+                hostVersionCode = knownVersion,
+                processStartElapsedMs = processStartElapsedMs,
                 strikes = nextStrikes,
                 inProgress = !willBlock,
                 blocked = willBlock,
@@ -283,6 +326,7 @@ internal class CrashGuard(
                 lastAttemptAtMs = nowMs,
                 lastStrikeAtMs = if (addProvisional) nowMs else baseStrikeAtMs,
                 pendingExitPid = previousPid,
+                pendingExitAttemptAtMs = if (previousPid > 0) current.lastAttemptAtMs else 0L,
                 provisionalStrikeAdded = addProvisional && previousPid > 0,
                 previousStrikes = baseStrikes,
                 previousStrikeAtMs = baseStrikeAtMs,
@@ -306,7 +350,11 @@ internal class CrashGuard(
             ) return ReconcileResult(current)
 
             val matched = exitRecords.asSequence()
-                .filter { it.pid == targetPid && (current.lastExitTimestamp <= 0L || it.timestampMs > current.lastExitTimestamp) }
+                .filter {
+                    it.pid == targetPid && it.timestampMs > current.lastExitTimestamp &&
+                        it.timestampMs >= current.pendingExitAttemptAtMs &&
+                        (current.lastAttemptAtMs <= 0L || it.timestampMs <= current.lastAttemptAtMs)
+                }
                 .maxByOrNull { it.timestampMs }
             val cleared = current.clearPendingExit()
             if (matched == null) return ReconcileResult(cleared)
@@ -356,7 +404,7 @@ internal class CrashGuard(
             val expired = current.strikesExpired(nowMs)
             return current.copy(
                 moduleVersion = moduleVersion,
-                hostVersionCode = hostVersionCode,
+                hostVersionCode = hostVersionCode.takeIf { it > 0L } ?: current.hostVersionCode,
                 osFingerprint = osFingerprint,
                 resetEpoch = maxOf(current.resetEpoch, resetEpoch),
                 inProgress = false,
@@ -394,9 +442,11 @@ internal class CrashGuard(
                     resetEpoch = props.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L,
                     lastPid = props.getProperty("lastPid", "").toIntOrNull() ?: 0,
                     lastAttemptAtMs = props.getProperty("lastAttemptAtMs", "").toLongOrNull() ?: 0L,
+                    processStartElapsedMs = props.getProperty("processStartElapsedMs", "").toLongOrNull() ?: 0L,
                     lastExitTimestamp = props.getProperty("lastExitTimestamp", "").toLongOrNull() ?: 0L,
                     lastStrikeAtMs = props.getProperty("lastStrikeAtMs", "").toLongOrNull() ?: 0L,
                     pendingExitPid = props.getProperty("pendingExitPid", "").toIntOrNull() ?: 0,
+                    pendingExitAttemptAtMs = props.getProperty("pendingExitAttemptAtMs", "").toLongOrNull() ?: 0L,
                     provisionalStrikeAdded = props.getProperty("provisionalStrikeAdded", "").toBoolean(),
                     previousStrikes = props.getProperty("previousStrikes", "").toIntOrNull() ?: 0,
                     previousStrikeAtMs = props.getProperty("previousStrikeAtMs", "").toLongOrNull() ?: 0L,
@@ -427,9 +477,11 @@ internal class CrashGuard(
                 setProperty("blocked", state.blocked.toString())
                 setProperty("lastPid", state.lastPid.toString())
                 setProperty("lastAttemptAtMs", state.lastAttemptAtMs.toString())
+                setProperty("processStartElapsedMs", state.processStartElapsedMs.toString())
                 setProperty("lastExitTimestamp", state.lastExitTimestamp.toString())
                 setProperty("lastStrikeAtMs", state.lastStrikeAtMs.toString())
                 setProperty("pendingExitPid", state.pendingExitPid.toString())
+                setProperty("pendingExitAttemptAtMs", state.pendingExitAttemptAtMs.toString())
                 setProperty("provisionalStrikeAdded", state.provisionalStrikeAdded.toString())
                 setProperty("previousStrikes", state.previousStrikes.toString())
                 setProperty("previousStrikeAtMs", state.previousStrikeAtMs.toString())

@@ -34,8 +34,7 @@ class MainActivity : AppCompatActivity() {
             packageManager.getApplicationInfo(DOLBY_UI, PackageManager.ApplicationInfoFlags.of(0L))
         }.isSuccess
 
-        // The inset padding lives on a non-scrolling frame so content can never slide
-        // underneath the status bar (seen in landscape before).
+        // 横画面でもステータスバーに重ならないよう、固定枠に余白を設ける。
         val frame = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(MaterialR.attr.colorSurface))
@@ -57,7 +56,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Header: confident title, quiet one-line description.
+        // タイトルと短い説明を表示する。
         root.addView(text(R.string.app_name, MaterialR.attr.textAppearanceHeadlineMedium, MaterialR.attr.colorOnSurface).apply {
             ViewCompat.setAccessibilityHeading(this, true)
             setPadding(dp(4), 0, dp(4), 0)
@@ -66,8 +65,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(4), dp(6), dp(4), dp(24))
         })
 
-        // Status strip: calm surface, semantic colour carried by an outline and a dot
-        // instead of a saturated full-bleed slab.
+        // 枠線と点の色で接続状態を伝える。
         val dot = View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -93,7 +91,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(statusCard, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // Section label + grouped list of settings.
+        // 設定項目を見出しの下にまとめる。
         root.addView(text(R.string.section_speaker, MaterialR.attr.textAppearanceLabelLarge, androidx.appcompat.R.attr.colorPrimary).apply {
             ViewCompat.setAccessibilityHeading(this, true)
             letterSpacing = 0.04f
@@ -115,16 +113,18 @@ class MainActivity : AppCompatActivity() {
         val unavailable = hint(R.string.controls_unavailable).apply { visibility = View.GONE }
         body.addView(unavailable)
 
+        val switches = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(switches, LinearLayout.LayoutParams(MATCH, WRAP))
         val toggle = switch(R.string.allow_speaker_toggle)
-        body.addView(toggle, rowParams())
-        body.addView(hint(R.string.allow_speaker_toggle_hint))
-        body.addView(MaterialDivider(this).apply {
+        switches.addView(toggle, rowParams())
+        switches.addView(hint(R.string.allow_speaker_toggle_hint))
+        switches.addView(MaterialDivider(this).apply {
             dividerInsetStart = dp(20)
             dividerInsetEnd = dp(20)
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(2); bottomMargin = dp(2) })
         val profiles = switch(R.string.show_advanced_profiles)
-        body.addView(profiles, rowParams())
-        body.addView(hint(R.string.advanced_profiles_hint))
+        switches.addView(profiles, rowParams())
+        switches.addView(hint(R.string.advanced_profiles_hint))
 
         // クラッシュ保護セクション
         root.addView(text(R.string.section_crash_guard, MaterialR.attr.textAppearanceLabelLarge, androidx.appcompat.R.attr.colorPrimary).apply {
@@ -174,6 +174,9 @@ class MainActivity : AppCompatActivity() {
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
 
         settings.state.observe(this) { state ->
+            // 初回接続までは未取得の設定を保存済みの値として見せない。
+            switches.visibility = if (state.optionsLoaded) View.VISIBLE else View.GONE
+            unavailable.setText(if (state.optionsLoaded) R.string.controls_unavailable else R.string.controls_pending)
             val canEdit = hasDolbyUi && state.connected && !state.saving
             toggle.setOnCheckedChangeListener(null)
             toggle.isChecked = state.allowSpeakerToggle
@@ -187,7 +190,7 @@ class MainActivity : AppCompatActivity() {
             unavailable.visibility = if (hasDolbyUi && state.connected) View.GONE else View.VISIBLE
             val message = when {
                 !hasDolbyUi -> R.string.dolby_ui_absent
-                state.crashGuardBlocked -> R.string.crash_guard_blocked
+                state.connected && state.crashGuardBlocked -> R.string.crash_guard_blocked
                 state.failed -> R.string.save_failed
                 state.saving -> R.string.saving
                 state.connected -> R.string.vector_connected
@@ -214,8 +217,7 @@ class MainActivity : AppCompatActivity() {
     private fun switch(res: Int) = MaterialSwitch(this).apply {
         setText(res)
         TextViewCompat.setTextAppearance(this, attrRes(MaterialR.attr.textAppearanceTitleMedium))
-        // Disabled titles stay readable (on-surface-variant) instead of fading to 38 %;
-        // the switch thumb/track still communicates the disabled state.
+        // 操作できない場合も項目名の可読性を保ち、スイッチの色で無効状態を示す。
         setTextColor(
             ColorStateList(
                 arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
@@ -227,7 +229,7 @@ class MainActivity : AppCompatActivity() {
         switchPadding = dp(20)
     }
 
-    // Supporting text keeps clear of the switch column so the row reads as two columns.
+    // 説明文がスイッチと重ならないように余白を確保する。
     private fun hint(res: Int) = text(res, MaterialR.attr.textAppearanceBodyMedium, MaterialR.attr.colorOnSurfaceVariant).apply {
         setPadding(dp(20), 0, dp(92), dp(16))
         setLineSpacing(dp(2).toFloat(), 1f)

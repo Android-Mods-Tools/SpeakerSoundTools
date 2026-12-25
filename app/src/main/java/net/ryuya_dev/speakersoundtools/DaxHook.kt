@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.HookTransaction
 import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.PendingOldHooks
@@ -24,7 +25,6 @@ import java.lang.reflect.Method
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val DOLBY_UI = "com.motorola.dolby.dolbyui"
@@ -54,23 +54,45 @@ class DaxHook : XposedModule() {
         runCatching { ProcessGuards.isIsolatedProcess() }.getOrDefault(false)
     }
     internal var remotePreferencesProvider: (String) -> SharedPreferences = { name -> getRemotePreferences(name) }
-    internal var mainThreadPoster: (Runnable) -> Unit = { task -> Handler(Looper.getMainLooper()).post(task) }
+    private val mainHandler = lazy { Handler(Looper.getMainLooper()) }
+    internal var mainThreadPoster: (Runnable) -> Unit = { task ->
+        hotReloadGate.runOrBypass({}) { mainHandler.value.post(task) }
+    }
+    internal var dexScan: (DexFeatureCache.ApkTarget) -> DexFeatureCache.ScanMaps? = DexFeatureCache::scanAllWithLazyBridge
 
     private val hotReloadGate = HotReloadGate { error -> logWarn("HotReloadGate retire action failed", error) }
-    private val lifecycleRegistered = AtomicBoolean(false)
-    private val resourcesRetired = AtomicBoolean(false)
     private val pendingOldHooks = PendingOldHooks { error -> logWarn("Failed to unhook previous generation hook", error) }
-    private var uiLoader: ClassLoader? = null
-    private var uiEnv: HostEnv? = null
     private val hookLock = Any()
+    @Volatile private var uiLoader: ClassLoader? = null
+    private var uiEnv: HostEnv? = null
+    private var guardFile: File? = null
+    private var crashGuard: CrashGuard? = null
     private var activeHandles = emptyList<HookHandle>()
     private var attachHookHandle: HookHandle? = null
     private val sessionCounter = AtomicLong(0L)
-    @Volatile
     private var deoptSession: AutoDeoptSession? = null
+    private var deoptRegistration: CancelHandle? = null
+    private var resetWatch: ResetWatch? = null
     private var pendingHealthCheck: ScheduledFuture<*>? = null
+    private var pendingApplicationRetry: ScheduledFuture<*>? = null
     private var healthScheduler: ScheduledThreadPoolExecutor? = null
     private var schedulerShutdown = false
+    @Volatile private var hostApplication: Application? = null
+    private val currentApplicationMethod: Method? by lazy {
+        runCatching { Class.forName("android.app.ActivityThread").getMethod("currentApplication") }.getOrNull()
+    }
+
+    init {
+        hotReloadGate.track()
+        hotReloadGate.addRequiredRetireAction { DexFeatureCache.shutdownBackgroundScanner(RETIRE_TIMEOUT_MS) }
+        hotReloadGate.addRequiredRetireAction { shutdownHealthScheduler() }
+        hotReloadGate.addRequiredRetireAction { synchronized(hookLock) { stopWatchingReset() } }
+        hotReloadGate.addRequiredRetireAction {
+            // 専用ハンドラーに残っている旧世代の処理もすべて取り消す。
+            if (mainHandler.isInitialized()) mainHandler.value.removeCallbacksAndMessages(null)
+            true
+        }
+    }
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (param.packageName != DOLBY_UI) return
@@ -88,39 +110,34 @@ class DaxHook : XposedModule() {
         val env = HostEnv(
             sourceDir = appInfo.sourceDir,
             splitSourceDirs = appInfo.splitSourceDirs?.filterNotNull().orEmpty(),
-            hostVersionCode = resolveHostVersionCode(appInfo),
+            hostVersionCode = runCatching {
+                ApplicationInfo::class.java.getField("longVersionCode").getLong(appInfo)
+            }.getOrDefault(0L),
             deviceProtectedDataDir = appInfo.deviceProtectedDataDir,
             dataDir = appInfo.dataDir,
         )
         install(param.classLoader, env)
     }
 
-    private fun ensureLifecycleTracking() {
-        if (!lifecycleRegistered.compareAndSet(false, true)) return
-        hotReloadGate.track()
-        hotReloadGate.addRetireAction { retireResources() }
-    }
-
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        val (loader, env) = synchronized(hookLock) { uiLoader to uiEnv }
-        if (loader == null) {
-            if (processNameProvider() != DAX_SERVICE) return false
-            retireResources()
-            return true
-        }
-        return hotReloadGate.tryRetire {
+        if (uiLoader == null && processNameProvider() != DAX_SERVICE) return false
+        fun saveHostState() {
+            val loader = uiLoader ?: return
+            val env = uiEnv
             param.setSavedInstanceState(
-                arrayOf<Any?>(
+                arrayOf<Any>(
                     loader,
-                    env?.sourceDir,
-                    env?.splitSourceDirs?.toTypedArray(),
-                    env?.hostVersionCode,
-                    env?.deviceProtectedDataDir,
-                    env?.dataDir,
-                    Runnable { retireResources() },
+                    env?.sourceDir.orEmpty(),
+                    env?.splitSourceDirs.orEmpty().toTypedArray(),
+                    env?.hostVersionCode ?: 0L,
+                    env?.deviceProtectedDataDir.orEmpty(),
+                    env?.dataDir.orEmpty(),
                 ),
             )
         }
+        // 退避の再試行時はゲートが保存処理を省略するため、新しい要求にも状態を渡す。
+        if (hotReloadGate.isRetired) saveHostState()
+        return hotReloadGate.tryRetire { saveHostState() }
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
@@ -135,8 +152,10 @@ class DaxHook : XposedModule() {
                 return
             }
             runCatching { DexFeatureCache.configureModule(moduleApplicationInfo) }
-            // 退避時に自ら停止しない旧バージョンのセッションにも対応する。
-            (stateArray?.getOrNull(6) as? Runnable)?.run()
+            // 旧版の停止処理が失敗しても新世代の初期化を続ける。
+            (stateArray?.getOrNull(6) as? Runnable)?.let { cleanup ->
+                runCatching { cleanup.run() }.onFailure { logWarn("Legacy cleanup failed", it) }
+            }
             val loader = when (state) {
                 is Array<*> -> state.getOrNull(0) as? ClassLoader
                 is ClassLoader -> state
@@ -147,127 +166,211 @@ class DaxHook : XposedModule() {
             val hostVersionCode = (stateArray?.getOrNull(3) as? Long) ?: 0L
             val deDataDir = stateArray?.getOrNull(4) as? String
             val dataDir = stateArray?.getOrNull(5) as? String
-            val env = HostEnv(sourceDir, splits, hostVersionCode, deDataDir, dataDir)
-            install(loader, env)
+            install(loader, HostEnv(sourceDir, splits, hostVersionCode, deDataDir, dataDir))
         }
     }
 
-    private fun install(loader: ClassLoader, env: HostEnv): Boolean = synchronized(hookLock) {
-        if (hotReloadGate.isRetired || schedulerShutdown) return false
-        ensureLifecycleTracking()
+    private fun install(loader: ClassLoader, env: HostEnv) {
+        hotReloadGate.runOrBypass({}) {
+            synchronized(hookLock) { installLocked(loader, env, currentHostApplication()) }
+        }
+    }
+
+    private fun installLocked(loader: ClassLoader, original: HostEnv, app: Application?, minimumEpoch: Long = 0L) {
+        if (hotReloadGate.isRetired || schedulerShutdown || !stopWatchingReset()) return
         val sessionId = invalidateSession()
+        val env = if (app == null) original else completeEnvironment(original, app)
         uiLoader = loader
         uiEnv = env
-
-        val guardRemotePrefs = runCatching { remotePreferencesProvider(CrashGuard.PREFS_NAME) }.getOrNull()
-        val resetEpoch = CrashGuard.readResetEpoch(guardRemotePrefs)
-        val storageDir = CrashGuard.hostStorageDir(env.deviceProtectedDataDir, env.dataDir)
-        val guardFile = storageDir?.let { File(it, CrashGuard.STATE_FILE_NAME) }
-        val cacheFile = storageDir?.let { File(it, DexFeatureCache.CACHE_FILE_NAME) }
-        val guard = guardFile?.let {
-            CrashGuard(
-                stateFile = it,
-                moduleVersion = BuildConfig.VERSION_CODE,
-                hostVersionCode = env.hostVersionCode,
-            )
+        hostApplication = app
+        val file = CrashGuard.hostStateFile(env.deviceProtectedDataDir, env.dataDir)
+        if (file == null && app == null) {
+            // 旧形式の復元では保護状態の保存先が分かるまで導入を保留する。
+            awaitApplication(sessionId) { installLocked(loader, env, it, minimumEpoch) }
+            return
+        }
+        if (file != guardFile) {
+            guardFile = file
+            crashGuard = file?.let { CrashGuard(it, hostVersionCode = env.hostVersionCode) }
+        }
+        val guard = crashGuard
+        val guardPrefs = runCatching { remotePreferencesProvider(CrashGuard.PREFS_NAME) }.getOrNull()
+        val epoch = maxOf(minimumEpoch, CrashGuard.readResetEpoch(guardPrefs))
+        val pid = CrashGuard.safeMyPid()
+        val entry = guard?.enter(
+            resetEpoch = epoch,
+            pid = pid,
+            resolvedHostVersion = env.hostVersionCode,
+            exitRecords = app?.let { context -> { target -> CrashGuard.collectExitRecords(context, target) } },
+        )
+        val cacheFile = file?.parentFile?.let { File(it, DexFeatureCache.CACHE_FILE_NAME) }
+        fun startHooks(environment: HostEnv) {
+            installHooks(loader, environment, cacheFile, sessionId, guard, epoch)
+        }
+        if (entry != null && !entry.allowed) {
+            blockHooks(sessionId, entry.state, guardPrefs)
+        } else {
+            startHooks(env)
+        }
+        if (sessionCounter.get() != sessionId) return
+        if (app != null) {
+            if (entry != null) reportGuardStatusAsync(sessionId, entry.state, app)
+            return
         }
 
-        fun startHooks() = installHooks(loader, env, cacheFile, sessionId, guard, resetEpoch)
-        if (guard == null) return startHooks()
-
-        val currentPid = CrashGuard.safeMyPid()
-        val enterResult = guard.enter(resetEpoch, pid = currentPid)
-        val existingApp = currentHostApplication()
-        if (existingApp != null) {
-            val result = guard.reconcilePreviousExit(existingApp, currentPid, resetEpoch)
-            if (result.state.blocked) {
-                blockHooks(result.state, existingApp)
-                return false
+        awaitApplication(sessionId) { attached ->
+            val completed = completeEnvironment(env, attached)
+            val confirmed = completed.hostVersionCode
+            val previousVersion = entry?.state?.hostVersionCode ?: 0L
+            val changedHost = previousVersion > 0L && confirmed > 0L && confirmed != previousVersion
+            if (changedHost || CrashGuard.hostStateFile(completed.deviceProtectedDataDir, completed.dataDir) != file) {
+                installLocked(loader, completed, attached, epoch)
+                return@awaitApplication
             }
-            return startHooks()
-        }
-
-        val state = enterResult.state
-        val canRollBack = state.provisionalStrikeAdded && state.pendingExitPid > 0
-        if (!enterResult.allowed && !canRollBack) {
-            blockHooks(state)
-            return false
-        }
-
-        // 暫定ブロック時に限り、終了理由が分かるまでフック導入と状態報告を保留する。
-        val installed = enterResult.allowed && startHooks()
-        if (state.pendingExitPid > 0) {
-            val registered = hookApplicationAttachOnce(sessionId) { context ->
-                val result = guard.reconcilePreviousExit(context, currentPid, resetEpoch)
-                if (result.newlyBlocked || (!enterResult.allowed && result.state.blocked)) {
-                    blockHooks(result.state, context)
-                } else if (!enterResult.allowed) {
-                    startHooks()
-                    reportGuardStatusAsync(result.state, context)
+            uiEnv = completed
+            if (guard == null || entry == null) return@awaitApplication
+            val target = entry.state.pendingExitPid
+            val records = if (target > 0 && target != pid) CrashGuard.collectExitRecords(attached, target) else emptyList()
+            val result = guard.reconcilePreviousExit(records, pid, epoch, resolvedHostVersion = confirmed)
+            when {
+                result.newlyBlocked -> blockHooks(invalidateSession(), result.state, guardPrefs)
+                result.state.blocked && resetWatch == null -> {
+                    val prefs = guardPrefs ?: runCatching { remotePreferencesProvider(CrashGuard.PREFS_NAME) }.getOrNull()
+                    blockHooks(sessionId, result.state, prefs)
                 }
+                !entry.allowed && result.rolledBackBlock && stopWatchingReset() -> startHooks(completed)
+                entry.allowed && env.sourceDir.isNullOrBlank() && !completed.sourceDir.isNullOrBlank() ->
+                    startHooks(completed)
             }
-            if (!registered && !enterResult.allowed) blockHooks(state)
+            reportGuardStatusAsync(sessionCounter.get(), result.state, attached)
         }
-        installed
     }
 
-    /** ホストの初期化が終わってから一度だけ終了履歴を照合する。登録と解除は hookLock 内で行う。 */
-    private fun hookApplicationAttachOnce(sessionId: Long, onAttached: (Context) -> Unit): Boolean =
+    /** 旧形式の復元や起動直後に欠けていたパスと版を、ホスト自身の公開情報から補う。 */
+    private fun completeEnvironment(env: HostEnv, app: Application): HostEnv {
+        val info = runCatching { app.applicationInfo }.getOrNull()
+        val version = runCatching {
+            app.packageManager.getPackageInfo(DOLBY_UI, PackageManager.PackageInfoFlags.of(0L)).longVersionCode
+        }.getOrNull()
+        return HostEnv(
+            sourceDir = info?.sourceDir?.takeIf { it.isNotBlank() } ?: env.sourceDir,
+            splitSourceDirs = if (info != null) info.splitSourceDirs?.filterNotNull().orEmpty() else env.splitSourceDirs,
+            hostVersionCode = version?.takeIf { it > 0L } ?: env.hostVersionCode,
+            deviceProtectedDataDir = info?.deviceProtectedDataDir?.takeIf { it.isNotBlank() } ?: env.deviceProtectedDataDir,
+            dataDir = info?.dataDir?.takeIf { it.isNotBlank() } ?: env.dataDir,
+        )
+    }
+
+    private fun runIfCurrent(sessionId: Long, action: () -> Unit) {
+        hotReloadGate.runOrBypass({}) {
+            synchronized(hookLock) {
+                if (sessionCounter.get() == sessionId) action()
+            }
+        }
+    }
+
+    /** 終了履歴の照合、状態報告、最適化解除に同一の Application を使う。 */
+    private fun awaitApplication(sessionId: Long, onReady: (Application) -> Unit) {
+        fun accept(app: Application) = runIfCurrent(sessionId) {
+            if (hostApplication != null) return@runIfCurrent
+            hostApplication = app
+            cancelApplicationWait()
+            val waitingSession = deoptSession
+            onReady(app)
+            if (waitingSession != null && waitingSession === deoptSession) scheduleDeopt(waitingSession, app)
+        }
         runCatching {
-            val handled = AtomicBoolean(false)
             val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
             attachHookHandle = hook(attach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
                 hotReloadGate.invoke(chain) {
                     val result = chain.proceed()
-                    if (handled.compareAndSet(false, true)) {
-                        synchronized(hookLock) {
-                            if (sessionCounter.get() == sessionId) {
-                                unhookAttach()
-                                val context = (chain.thisObject as? Context) ?: (chain.getArg(0) as? Context)
-                                if (context != null) onAttached(context)
-                            }
-                        }
-                    }
+                    (chain.thisObject as? Application)?.let(::accept)
                     result
                 }
             }
-            true
-        }.getOrElse { error ->
-            logWarn("Could not hook Application.attach for CrashGuard", error)
-            false
-        }
+        }.onFailure { logWarn("Could not hook Application.attach", it) }
 
-    private fun unhookAttach() {
+        // 登録前に attach が済んだ場合も、待機中に他のタスクを妨げない。
+        fun retry(remaining: Int) {
+            val scheduler = obtainHealthSchedulerLocked() ?: return
+            pendingApplicationRetry = scheduler.schedule({
+                if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@schedule
+                val app = currentHostApplication()
+                if (app != null) {
+                    mainThreadPoster(Runnable { accept(app) })
+                } else if (remaining > 1) {
+                    runIfCurrent(sessionId) { if (hostApplication == null) retry(remaining - 1) }
+                }
+            }, REPORT_CONTEXT_RETRY_MS, TimeUnit.MILLISECONDS)
+        }
+        retry(REPORT_CONTEXT_MAX_RETRIES)
+    }
+
+    private fun cancelApplicationWait() {
+        pendingApplicationRetry?.cancel(false)
+        pendingApplicationRetry = null
         runCatching { attachHookHandle?.unhook() }
         attachHookHandle = null
     }
 
-    private fun invalidateSession(): Long = synchronized(hookLock) {
+    private fun invalidateSession(): Long {
         val sessionId = sessionCounter.incrementAndGet()
-        runCatching { deoptSession?.retire() }.onFailure { logWarn("Could not retire deoptimization", it) }
-        deoptSession = null
-        unhookAttach()
-        runCatching { pendingHealthCheck?.cancel(false) }.onFailure { logWarn("Could not cancel health check", it) }
+        stopDeopt()
+        cancelApplicationWait()
+        pendingHealthCheck?.cancel(false)
         pendingHealthCheck = null
-        sessionId
+        return sessionId
     }
 
-    /** 保存した互換用の停止処理からも呼ばれるため、世代ごとに一度だけ解放する。 */
-    private fun retireResources() {
-        if (!resourcesRetired.compareAndSet(false, true)) return
-        invalidateSession()
-        shutdownHealthScheduler()
-        DexFeatureCache.shutdownBackgroundScanner()
-        pendingOldHooks.unhookAll()
+    private class ResetWatch(
+        val prefs: SharedPreferences,
+        val listener: SharedPreferences.OnSharedPreferenceChangeListener,
+    )
+
+    private fun stopWatchingReset(): Boolean {
+        val watch = resetWatch ?: return true
+        return runCatching {
+            watch.prefs.unregisterOnSharedPreferenceChangeListener(watch.listener)
+            resetWatch = null
+            true
+        }.getOrElse {
+            logWarn("Could not unregister reset listener", it)
+            false
+        }
     }
 
-    /** 遅れて届いた解析結果やタイマーによる再導入・上書きを防ぐ。 */
-    private fun blockHooks(state: CrashGuard.State, context: Context? = null) {
-        invalidateSession()
+    /** ブロック中だけリセットを監視し、通知時にも世代、環境、エポックを再確認する。 */
+    private fun blockHooks(sessionId: Long, state: CrashGuard.State, prefs: SharedPreferences?) {
         activeHandles.forEach { handle -> runCatching { handle.unhook() } }
         activeHandles = emptyList()
         logWarn("CrashGuard active; skipping hooks until next version or manual reset")
-        reportGuardStatusAsync(state, context)
+        if (prefs == null) return
+        fun checkReset() {
+            if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return
+            if (CrashGuard.readResetEpoch(prefs) <= state.resetEpoch) return
+            mainThreadPoster(Runnable {
+                runIfCurrent(sessionId) {
+                    if (resetWatch?.prefs !== prefs) return@runIfCurrent
+                    val loader = uiLoader ?: return@runIfCurrent
+                    val env = uiEnv ?: return@runIfCurrent
+                    val epoch = CrashGuard.readResetEpoch(prefs)
+                    if (epoch > state.resetEpoch) installLocked(loader, env, currentHostApplication(), epoch)
+                }
+            })
+        }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == CrashGuard.KEY_RESET_EPOCH) {
+                hotReloadGate.runOrBypass({}) {
+                    runCatching { checkReset() }.onFailure { logWarn("Could not handle crash guard reset", it) }
+                }
+            }
+        }
+        runCatching {
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            resetWatch = ResetWatch(prefs, listener)
+            // 初回の読み出しからリスナー登録までに届いた変更も取り込む。
+            checkReset()
+        }.onFailure { logWarn("Could not watch crash guard reset", it) }
     }
 
     private fun installHooks(
@@ -298,32 +401,29 @@ class DaxHook : XposedModule() {
             null
         }
 
-        val initialFeatures = cachedFeatures ?: DexFeatureCache.defaultFeatures()
-        val installedNow = applyHooks(loader, preferences, initialFeatures, sessionId)
-        if (installedNow) {
+        if (cachedFeatures != null && applyHooks(loader, preferences, cachedFeatures, sessionId)) {
             scheduleHealthCheck(sessionId, guard, resetEpoch)
-            logInfo(
-                "Dolby speaker toggle hook ready build=${BuildConfig.VERSION_CODE} cached=${cachedFeatures != null}",
-            )
+            return true
         }
+        val defaults = DexFeatureCache.defaultFeatures()
+        val installedNow = applyHooks(loader, preferences, defaults, sessionId)
+        if (installedNow) scheduleHealthCheck(sessionId, guard, resetEpoch)
 
-        // キャッシュミス時はメインスレッドをブロックせずバックグラウンドで 1 回のみ DexKit 解析を行う。
-        if (!hotReloadGate.isRetired && cachedFeatures == null && target != null && fingerprint != null) {
-            DexFeatureCache.resolveAllInBackground(target, cacheFile, fingerprint) { resolved ->
+        // 既定値で導入できた場合も、解決に失敗したキャッシュを読み直さず一度だけ解析する。
+        if (target != null && fingerprint != null) {
+            DexFeatureCache.resolveAllInBackground(
+                target, cacheFile, fingerprint, ignoreCache = true, scan = dexScan,
+            ) { resolved ->
                 if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@resolveAllInBackground
-                val symbolsDiffer = resolved.speakerToggle != initialFeatures.speakerToggle ||
-                    resolved.advancedProfiles != initialFeatures.advancedProfiles
-                if (!installedNow || symbolsDiffer) {
-                    mainThreadPoster(Runnable {
-                        synchronized(hookLock) {
-                            if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@Runnable
-                            if (applyHooks(loader, preferences, resolved, sessionId)) {
-                                scheduleHealthCheck(sessionId, guard, resetEpoch)
-                                logInfo("Dolby hooks applied from background DexKit resolution")
-                            }
+                if (installedNow && resolved == defaults) return@resolveAllInBackground
+                mainThreadPoster(Runnable {
+                    runIfCurrent(sessionId) {
+                        if (applyHooks(loader, preferences, resolved, sessionId)) {
+                            scheduleHealthCheck(sessionId, guard, resetEpoch)
+                            logInfo("Dolby hooks applied from background DexKit resolution")
                         }
-                    })
-                }
+                    }
+                })
             }
         }
         return installedNow
@@ -392,9 +492,11 @@ class DaxHook : XposedModule() {
                 },
             )
 
-            installProfileHooks(loader, features.advancedProfiles) {
+            val profiles = installProfileHooks(loader, features.advancedProfiles) {
                 preferences.getBoolean(SHOW_ADVANCED_PROFILES, SHOW_ADVANCED_PROFILES_DEFAULT)
-            }.forEach { tx.addHook(it) }
+            }
+            if (features.fromCache && profiles.isEmpty()) return false
+            profiles.forEach { tx.addHook(it) }
 
             synchronized(hookLock) {
                 if (sessionCounter.get() != sessionId || hotReloadGate.isRetired) return false
@@ -403,7 +505,7 @@ class DaxHook : XposedModule() {
                 activeHandles = newHandles
                 previousHandles.forEach { handle -> runCatching { handle.unhook() } }
                 pendingOldHooks.unhookAll()
-                startDeoptSession(loader, sessionId, newHandles)
+                startDeoptSession(loader, newHandles)
             }
             return true
         } catch (error: Throwable) {
@@ -414,9 +516,17 @@ class DaxHook : XposedModule() {
         }
     }
 
-    private fun startDeoptSession(loader: ClassLoader, sessionId: Long, newHandles: List<HookHandle>) {
+    private fun stopDeopt() {
+        val session = deoptSession ?: return
+        // 差し替え時には待たず、未終了の解析だけをゲートの必須退避対象に残す。
+        if (session.awaitRetire(0L)) deoptRegistration?.cancel()
+        deoptSession = null
+        deoptRegistration = null
+    }
+
+    private fun startDeoptSession(loader: ClassLoader, newHandles: List<HookHandle>) {
         runCatching {
-            deoptSession?.retire()
+            stopDeopt()
             // 登録済みのハンドルから集め、詳細プロファイルの登録失敗時に解除したメソッドは含めない。
             val hookedMethods = newHandles.mapNotNull { it.executable as? Method }
             val session = AutoDeoptSession(
@@ -429,28 +539,16 @@ class DaxHook : XposedModule() {
             )
             session.recordAll(hookedMethods)
             session.deoptimizeClassesSync(*hookedMethods.map { it.declaringClass }.distinct().toTypedArray())
+            deoptRegistration = hotReloadGate.addRequiredRetireAction(session.asRetireHandle(RETIRE_TIMEOUT_MS))
             deoptSession = session
-            scheduleDeoptWhenContextReady(sessionId, session)
+            hostApplication?.let { scheduleDeopt(session, it) }
         }.onFailure { error ->
-            // 最適化解除に失敗しても、登録済みのフックは維持する。
-            deoptSession = null
             logWarn("Could not start Dolby UI deoptimization", error)
         }
     }
 
-    /** 呼び出し元の解析は、ホストの Application を取得でき次第、専用スレッドで開始する。 */
-    private fun scheduleDeoptWhenContextReady(sessionId: Long, session: AutoDeoptSession) {
-        // 同じ世代でも DexKit の解析結果でフックが差し替わることがある。
-        fun isCurrent() = !hotReloadGate.isRetired && sessionCounter.get() == sessionId && deoptSession === session
-        if (!isCurrent()) return
-        currentHostApplication()?.let { app ->
-            session.scheduleCallGraph(app)
-            return
-        }
-        executeOnHealthScheduler {
-            val app = retryHostApplication(::isCurrent) ?: return@executeOnHealthScheduler
-            if (isCurrent()) session.scheduleCallGraph(app)
-        }
+    private fun scheduleDeopt(session: AutoDeoptSession, app: Application) {
+        runCatching { session.scheduleCallGraph(app) }.onFailure { logWarn("Could not schedule deoptimization", it) }
     }
 
     private fun installProfileHooks(
@@ -537,14 +635,21 @@ class DaxHook : XposedModule() {
         }
     }
 
-    private fun shutdownHealthScheduler() {
+    private fun shutdownHealthScheduler(): Boolean {
         val scheduler = synchronized(hookLock) {
-            schedulerShutdown = true
-            val current = healthScheduler
-            healthScheduler = null
-            current
+            if (!schedulerShutdown) {
+                schedulerShutdown = true
+                invalidateSession()
+                pendingOldHooks.unhookAll()
+            }
+            healthScheduler ?: return true
         }
-        runCatching { scheduler?.shutdownNow() }
+        scheduler.shutdownNow()
+        if (!scheduler.awaitStopped(RETIRE_TIMEOUT_MS)) return false
+        synchronized(hookLock) {
+            if (healthScheduler === scheduler) healthScheduler = null
+        }
+        return true
     }
 
     private fun executeOnHealthScheduler(task: () -> Unit) {
@@ -565,64 +670,28 @@ class DaxHook : XposedModule() {
             pendingHealthCheck?.cancel(false)
             pendingHealthCheck = runCatching {
                 scheduler.schedule({
-                    val healthyState = synchronized(hookLock) {
-                        if (hotReloadGate.isRetired || sessionCounter.get() != sessionId) return@schedule
-                        guard.markHealthy(resetEpoch)
-                    }
-                    reportGuardStatusNow(healthyState)
+                    var healthyState: CrashGuard.State? = null
+                    runIfCurrent(sessionId) { healthyState = guard.markHealthy(resetEpoch) }
+                    val confirmed = healthyState ?: return@schedule
+                    hostApplication?.let { reportGuardStatusNow(sessionId, confirmed, it) }
                     logInfo("CrashGuard marked healthy after ${HEALTHY_DELAY_SECONDS}s stability window")
                 }, HEALTHY_DELAY_SECONDS, TimeUnit.SECONDS)
             }.onFailure { logWarn("Could not schedule health check", it) }.getOrNull()
         }
     }
 
-    private fun reportGuardStatusAsync(state: CrashGuard.State, knownContext: Context? = null) {
-        executeOnHealthScheduler {
-            reportGuardStatusNow(state, knownContext)
+    private fun reportGuardStatusAsync(sessionId: Long, state: CrashGuard.State, app: Application) {
+        executeOnHealthScheduler { reportGuardStatusNow(sessionId, state, app) }
+    }
+
+    private fun reportGuardStatusNow(sessionId: Long, state: CrashGuard.State, app: Application) {
+        if (!hotReloadGate.isRetired && sessionCounter.get() == sessionId) {
+            GuardStatusProvider.reportFromHost(app, state)
         }
     }
 
-    private fun reportGuardStatusNow(state: CrashGuard.State, knownContext: Context? = null) {
-        if (hotReloadGate.isRetired) return
-        val app = knownContext ?: currentHostApplication() ?: retryHostApplication { !hotReloadGate.isRetired } ?: return
-        if (!hotReloadGate.isRetired) GuardStatusProvider.reportFromHost(app, state)
-    }
-
-    /** onPackageReady 直後に未生成の Application をバックグラウンドで短時間だけ待つ。 */
-    private inline fun retryHostApplication(isCurrent: () -> Boolean): Application? {
-        repeat(REPORT_CONTEXT_MAX_RETRIES) {
-            if (!isCurrent()) return null
-            try {
-                Thread.sleep(REPORT_CONTEXT_RETRY_MS)
-            } catch (_: InterruptedException) {
-                return null
-            }
-            if (!isCurrent()) return null
-            currentHostApplication()?.let { return it }
-        }
-        return null
-    }
-
-    private fun resolveHostVersionCode(appInfo: ApplicationInfo): Long {
-        val fromPm = runCatching {
-            currentHostApplication()?.packageManager
-                ?.getPackageInfo(DOLBY_UI, PackageManager.PackageInfoFlags.of(0L))
-                ?.longVersionCode
-        }.getOrNull()
-        if (fromPm != null && fromPm > 0L) return fromPm
-
-        val fromField = runCatching {
-            ApplicationInfo::class.java.getField("longVersionCode").getLong(appInfo)
-        }.getOrNull()
-        if (fromField != null && fromField > 0L) return fromField
-
-        return 0L
-    }
-
-    private fun currentHostApplication(): Application? = runCatching {
-        val activityThread = Class.forName("android.app.ActivityThread")
-        activityThread.getMethod("currentApplication").invoke(null) as? Application
-    }.getOrNull()
+    private fun currentHostApplication(): Application? =
+        hostApplication ?: runCatching { currentApplicationMethod?.invoke(null) as? Application }.getOrNull()
 
     internal fun ensureHealthSchedulerForTest(): ScheduledThreadPoolExecutor? =
         synchronized(hookLock) { obtainHealthSchedulerLocked() }
@@ -634,7 +703,6 @@ class DaxHook : XposedModule() {
 
     internal fun seedLoadedStateForTest(loader: ClassLoader) {
         synchronized(hookLock) {
-            ensureLifecycleTracking()
             uiLoader = loader
         }
     }
@@ -650,6 +718,7 @@ class DaxHook : XposedModule() {
     }
 
     private companion object {
+        const val RETIRE_TIMEOUT_MS = 1_000L
         const val HEALTHY_DELAY_SECONDS = 20L
         const val REPORT_CONTEXT_RETRY_MS = 250L
         const val REPORT_CONTEXT_MAX_RETRIES = 20

@@ -31,6 +31,7 @@ class CrashGuardAndDexFeatureTest {
     private class MemoryPrefs : SharedPreferences {
         val data = LinkedHashMap<String, Any?>()
         var commitCount = 0
+        var commitSucceeds = true
         var applyCount = 0
 
         override fun getAll(): MutableMap<String, *> = data
@@ -55,7 +56,7 @@ class CrashGuardAndDexFeatureTest {
             override fun commit(): Boolean {
                 commitCount++
                 flush()
-                return true
+                return commitSucceeds
             }
 
             override fun apply() {
@@ -428,7 +429,7 @@ class CrashGuardAndDexFeatureTest {
             val crash = crashExits.first().copy(timestampMs = timestamp)
             val result = CrashGuard.evaluateReconcile(state, listOf(crash), currentPid = 2, nowMs = 800_000L)
             assertEquals(expected, result.state.strikes)
-            assertEquals(timestamp, result.state.lastExitTimestamp)
+            assertEquals(if (timestamp <= 800_000L) timestamp else 0L, result.state.lastExitTimestamp)
         }
     }
 
@@ -451,6 +452,192 @@ class CrashGuardAndDexFeatureTest {
         assertEquals(900_000L, blocked.state.lastAttemptAtMs)
         assertEquals(blocked.state, CrashGuard.readState(file))
         assertTrue(CrashGuard(file, 15, 1001L, "moto/test").enter(10L, pid = 3).allowed)
+    }
+
+    @Test
+    fun failedWriteCannotUndoThirdStrikeOrOverruleBenignEvidence() {
+        for (benign in listOf(false, true)) {
+            val file = File(tempFolder.newFolder(), CrashGuard.STATE_FILE_NAME)
+            val guard = CrashGuard(file, 19, 42L, "moto/test")
+            for (pid in 1..3) guard.enter(nowMs = pid * 1_000L, pid = pid)
+            // 一時ファイルの場所にディレクトリを作り、権限に依存せず書き込みを失敗させる。
+            assertTrue(File(file.parentFile, "${file.name}.tmp").mkdir())
+            val entry = guard.enter(nowMs = 4_000L, pid = 4)
+            assertFalse(entry.persisted)
+            assertFalse(entry.allowed)
+            assertEquals(2, CrashGuard.readState(file).strikes)
+            assertTrue(guard.isBlocked())
+            val exit = if (benign) benignExits.first() else crashExits.first()
+            val result = guard.reconcilePreviousExit(listOf(exit.copy(pid = 3, timestampMs = 3_900L)), 4, nowMs = 4_000L)
+            assertEquals(benign, result.rolledBackBlock)
+            assertEquals(!benign, result.state.blocked)
+            assertEquals(!benign, guard.isBlocked())
+            assertEquals(!benign, guard.markHealthy(nowMs = 30_000L).blocked)
+            assertEquals(benign, guard.enter(nowMs = 31_000L, pid = 4).allowed)
+        }
+    }
+
+    @Test
+    fun sameProcessDoesNotAddStrikesButReusedPidWithDifferentStartDoes() {
+        val guard = newGuard()
+        val first = guard.enter(nowMs = 1_000L, pid = 11, processStartElapsedMs = 50L)
+        repeat(4) {
+            val again = guard.enter(nowMs = 2_000L, pid = 11, processStartElapsedMs = 50L)
+            assertEquals(first, again)
+        }
+        val reused = guard.enter(nowMs = 3_000L, pid = 11, processStartElapsedMs = 2_500L)
+        assertEquals(1, reused.state.strikes)
+        assertEquals(0, reused.state.pendingExitPid)
+        val pending = guard.enter(nowMs = 4_000L, pid = 12, processStartElapsedMs = 3_500L)
+        assertEquals(pending, guard.enter(nowMs = 4_100L, pid = 12, processStartElapsedMs = 3_500L))
+        assertEquals(11, pending.state.pendingExitPid)
+    }
+
+    @Test
+    fun exitHistoryExcludesRecordsBeforePreviousStartAndAfterCurrentStart() {
+        val guard = newGuard()
+        guard.enter(nowMs = 1_000L, pid = 1)
+        guard.markHealthy(nowMs = 1_500L)
+        val entry = guard.enter(nowMs = 2_000L, pid = 2)
+        assertEquals(1_000L, entry.state.pendingExitAttemptAtMs)
+        val outside = listOf(999L, 2_001L).map { crashExits.first().copy(timestampMs = it) }
+        val result = CrashGuard.evaluateReconcile(entry.state, outside, currentPid = 2, nowMs = 4_000L)
+        assertNull(result.matchedRecord)
+        assertEquals(0, result.state.strikes)
+        assertEquals(0L, result.state.pendingExitAttemptAtMs)
+        for (boundary in listOf(1_000L, 2_000L)) {
+            val valid = crashExits.first().copy(timestampMs = boundary)
+            val matched = CrashGuard.evaluateReconcile(entry.state, outside + valid, currentPid = 2, nowMs = 4_000L)
+            assertEquals(valid, matched.matchedRecord)
+            assertEquals(1, matched.state.strikes)
+        }
+    }
+
+    @Test
+    fun olderEpochAndUnknownHostVersionPreserveConfirmedBlockWithoutWriting() {
+        val file = File(tempFolder.newFolder(), CrashGuard.STATE_FILE_NAME)
+        val blocked = CrashGuard.State(19, 42L, "moto/test", CrashGuard.MAX_STRIKES, false, true, 100L)
+        assertTrue(CrashGuard.writeState(file, blocked))
+        val guard = CrashGuard(file, 19, 0L, "moto/test")
+        val obstacle = File(file.parentFile, "${file.name}.tmp")
+        assertTrue(obstacle.mkdir())
+        for (epoch in listOf(99L, 0L, 100L)) {
+            val entry = guard.enter(epoch, pid = 7) { error("確定ブロックの履歴取得は不要です") }
+            assertTrue(entry.persisted)
+            assertEquals(blocked, entry.state)
+            assertFalse(entry.allowed)
+            assertTrue(guard.isBlocked(epoch))
+        }
+        assertTrue(obstacle.delete())
+        assertTrue(guard.enter(101L, pid = 7).allowed)
+        assertEquals(101L, CrashGuard.readState(file).resetEpoch)
+    }
+
+    @Test
+    fun staleEpochDoesNotRestartStrikeCounter() {
+        val guard = newGuard()
+        guard.enter(resetEpoch = 500L, nowMs = 1_000L, pid = 1)
+        for (pid in 2..4) {
+            val entry = guard.enter(resetEpoch = 300L, nowMs = pid * 1_000L, pid = pid)
+            assertEquals(500L, entry.state.resetEpoch)
+            assertEquals(pid - 1, entry.state.strikes)
+            assertEquals(pid < 4, entry.allowed)
+        }
+    }
+
+    @Test
+    fun publicHostVersionFillsUnknownVersionWithoutLosingBlock() {
+        val file = tempFolder.newFile()
+        val blocked = CrashGuard.State(19, 0L, "moto/test", CrashGuard.MAX_STRIKES, false, true)
+        assertTrue(CrashGuard.writeState(file, blocked))
+        assertTrue(CrashGuard.isEffectivelyBlocked(blocked, 19, 42L, "moto/test"))
+        val guard = CrashGuard(file, 19, 0L, "moto/test")
+        assertFalse(guard.enter(pid = 7).allowed)
+        val result = guard.reconcilePreviousExit(emptyList(), 7, resolvedHostVersion = 42L)
+        assertTrue(result.state.blocked)
+        assertEquals(42L, CrashGuard.readState(file).hostVersionCode)
+        assertTrue(guard.enter(pid = 7, resolvedHostVersion = 43L).allowed)
+    }
+
+    @Test
+    fun immediateReconciliationOnlyReadsHistoryForPendingPidAndWritesFinalDecision() {
+        val file = tempFolder.newFile()
+        val guard = CrashGuard(file, 19, 42L, "moto/test")
+        guard.enter(nowMs = 1_000L, pid = 1) { error("初回は終了履歴を取得しません") }
+        val result = guard.enter(nowMs = 2_000L, pid = 2) { pid ->
+            assertEquals(1, pid)
+            assertEquals(1, CrashGuard.readState(file).lastPid)
+            listOf(benignExits.first().copy(timestampMs = 1_900L))
+        }
+        assertTrue(result.persisted)
+        assertEquals(0, result.state.strikes)
+        assertEquals(0, result.state.pendingExitPid)
+        assertEquals(result.state, CrashGuard.readState(file))
+    }
+
+    @Test
+    fun failedRemoteCommitDoesNotAdvanceConfirmedEpochEvenIfCacheChanged() {
+        val prefs = MemoryPrefs()
+        prefs.data[CrashGuard.KEY_RESET_EPOCH] = 10L
+        val session = CrashGuard.ResetEpochSession()
+        prefs.commitSucceeds = false
+        assertNull(session.commit(prefs, reportedEpoch = 20L, nowMs = 15L))
+        assertEquals(21L, CrashGuard.readResetEpoch(prefs))
+        assertEquals(10L, session.read(prefs))
+        prefs.commitSucceeds = true
+        assertEquals(22L, session.commit(prefs, reportedEpoch = 20L, nowMs = 15L))
+        assertEquals(22L, session.read(prefs))
+    }
+
+    @Test
+    fun incompleteOrInconsistentReportsDoNotReplacePersistedBlock() {
+        val prefs = MemoryPrefs()
+        val valid = mapOf(
+            GuardStatusProvider.KEY_MODULE_VERSION to BuildConfig.VERSION_CODE,
+            GuardStatusProvider.KEY_HOST_VERSION_CODE to 42L,
+            GuardStatusProvider.KEY_OS_FINGERPRINT to "moto/test",
+            GuardStatusProvider.KEY_STRIKES to CrashGuard.MAX_STRIKES,
+            GuardStatusProvider.KEY_IN_PROGRESS to false,
+            GuardStatusProvider.KEY_BLOCKED to true,
+            GuardStatusProvider.KEY_RESET_EPOCH to 7L,
+        )
+        val blocked = checkNotNull(GuardStatusProvider.decodeReport(valid::get))
+        assertTrue(GuardStatusStore.saveToPrefs(prefs, blocked))
+        for (key in valid.keys) {
+            assertNull(key, GuardStatusProvider.decodeReport((valid - key)::get))
+            assertNull(key, GuardStatusProvider.decodeReport((valid + (key to " "))::get))
+        }
+        for (bad in listOf(
+            GuardStatusProvider.KEY_MODULE_VERSION to 0,
+            GuardStatusProvider.KEY_MODULE_VERSION to BuildConfig.VERSION_CODE - 1,
+            GuardStatusProvider.KEY_HOST_VERSION_CODE to -1L,
+            GuardStatusProvider.KEY_STRIKES to -1,
+            GuardStatusProvider.KEY_STRIKES to CrashGuard.MAX_STRIKES + 1,
+            GuardStatusProvider.KEY_STRIKES to 1,
+            GuardStatusProvider.KEY_IN_PROGRESS to true,
+            GuardStatusProvider.KEY_BLOCKED to false,
+            GuardStatusProvider.KEY_RESET_EPOCH to -1L,
+        )) assertNull(GuardStatusProvider.decodeReport((valid + bad)::get))
+        assertFalse(GuardStatusStore.saveToPrefs(prefs, blocked.copy(resetEpoch = 6L, blocked = false, strikes = 0)))
+        assertEquals(1, prefs.commitCount)
+        assertEquals(blocked, GuardStatusStore.readFromPrefs(prefs))
+    }
+
+    @Test
+    fun savingAndDisconnectingPreserveNewGuardReportAndLastSavedSwitches() {
+        assertFalse(SoundToolsApp.State().optionsLoaded)
+        val saved = SoundToolsApp.State(
+            connected = true, optionsLoaded = true, allowSpeakerToggle = true, showAdvancedProfiles = false,
+        )
+        val pending = saved.withOption(ALLOW_SPEAKER_TOGGLE, false).copy(saving = true, crashGuardBlocked = true)
+        val disconnected = pending.disconnected(saved)
+        assertEquals(saved.copy(connected = false, crashGuardBlocked = true), disconnected)
+        val failed = pending.finishSave(ALLOW_SPEAKER_TOGGLE, saved, success = false)
+        assertEquals(saved.copy(crashGuardBlocked = true, failed = true), failed)
+        val completed = pending.finishSave(ALLOW_SPEAKER_TOGGLE, saved.copy(allowSpeakerToggle = false), success = true)
+        assertTrue(completed.crashGuardBlocked)
+        assertFalse(completed.allowSpeakerToggle)
+        assertFalse(completed.showAdvancedProfiles)
     }
 
     @Test
@@ -653,11 +840,11 @@ class CrashGuardAndDexFeatureTest {
     fun dexFeatureCacheReadsFromHostFileAndReadOnlyRemotePrefsWithoutMutating() {
         val cacheFile = File(tempFolder.newFolder("dex_cache"), DexFeatureCache.CACHE_FILE_NAME)
         val fp = "s2|mv12|sdk36|osfp|hv100|apks=base.apk:10:20"
-        val speakerMap = mapOf(
+        val speakerMap = DexFeatureCache.speakerKeys.associateWith { it } + mapOf(
             "providerClass" to "com.motorola.dolby.dolbyui.CustomProvider",
             "providerMethod" to "customAlwaysOn",
         )
-        val profileMap = mapOf(
+        val profileMap = DexFeatureCache.profileKeys.associateWith { it } + mapOf(
             "persistentSettingsClass" to "com.motorola.dolby.dolbyui.CustomSettings",
             "disableMonoMethod" to "customDisableMono",
         )
@@ -696,9 +883,30 @@ class CrashGuardAndDexFeatureTest {
     }
 
     @Test
+    fun partialAndBlankDexSymbolsAreCacheMissesForBothSources() {
+        val file = tempFolder.newFile()
+        val speaker = DexFeatureCache.speakerKeys.associateWith { it }
+        val profiles = DexFeatureCache.profileKeys.associateWith { it }
+        fun verifyMiss(first: Map<String, String>, second: Map<String, String>) {
+            assertTrue(DexFeatureCache.writeBundleToFile(file, "fp", first, second))
+            assertNull(DexFeatureCache.readBundleFromFile(file, "fp"))
+            val prefs = ReadOnlyRemotePrefs(mapOf(
+                "dexkit:fp" to "fp",
+                "dexkit:${DexFeatureCache.FEATURE_SPEAKER_TOGGLE}:data" to DexFeatureCache.encodeMap(first),
+                "dexkit:${DexFeatureCache.FEATURE_ADVANCED_PROFILES}:data" to DexFeatureCache.encodeMap(second),
+            ))
+            assertNull(DexFeatureCache.readBundleFromPrefs(prefs, "fp"))
+        }
+        verifyMiss(speaker - "providerMethod", profiles)
+        verifyMiss(speaker + ("settingsClass" to " "), profiles)
+        verifyMiss(speaker, profiles - "deviceClass")
+        verifyMiss(speaker, profiles + ("devDebugMethod" to ""))
+    }
+
+    @Test
     fun dexFeatureMapRoundTripsCleanly() {
-        val original = mapOf("providerClass" to "a.b.C", "providerMethod" to "m")
+        val original = DexFeatureCache.speakerKeys.associateWith { it } + ("providerClass" to "a.b.C")
         val encoded = DexFeatureCache.encodeMap(original)
-        assertEquals(original, DexFeatureCache.decodeMap(encoded))
+        assertEquals(original, DexFeatureCache.decodeMap(encoded, DexFeatureCache.speakerKeys))
     }
 }

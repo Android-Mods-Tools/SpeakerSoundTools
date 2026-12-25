@@ -12,12 +12,24 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Properties
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.luckypray.dexkit.DexKitBridge
+
+/** 停止を要求したワーカーはロックを持たずに待ち、割り込み状態を呼び出し元へ引き継ぐ。 */
+internal fun ExecutorService.awaitStopped(timeoutMs: Long): Boolean {
+    if (isTerminated) return true
+    return try {
+        awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) && isTerminated
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+    }
+}
 
 /**
  * 機能ごとに DexKit で Dolby UI のシンボルを解決し、APK 指紋・OS・版ごとに永続キャッシュする。
@@ -35,6 +47,15 @@ internal object DexFeatureCache {
     private const val KEY_FINGERPRINT = "dexkit:fp"
     private const val KEY_SPEAKER_DATA = "dexkit:$FEATURE_SPEAKER_TOGGLE:data"
     private const val KEY_PROFILES_DATA = "dexkit:$FEATURE_ADVANCED_PROFILES:data"
+
+    internal val speakerKeys = setOf(
+        "providerClass", "providerMethod", "settingsClass", "settingsMethod", "audioRepoClass",
+        "audioContextField", "setAlwaysActiveMethod", "setMotoAudioMethod", "audioConstsClass",
+    )
+    internal val profileKeys = setOf(
+        "persistentSettingsClass", "disableMonoMethod", "devDebugMethod", "presetsClass",
+        "onDebugModeChangedMethod", "deviceRepoClass", "deviceClass", "defaultActiveProfileMethod",
+    )
 
     /** スピーカー手動切替フック用シンボル群。 */
     data class SpeakerToggleSymbols(
@@ -123,10 +144,12 @@ internal object DexFeatureCache {
     @Volatile private var nativeLoaded = false
 
     private val scanLock = Any()
-    private val inFlightFingerprints = mutableSetOf<String>()
+    private val pendingScans = mutableMapOf<String, (ResolvedFeatures) -> Unit>()
     private var backgroundScanner: ThreadPoolExecutor? = null
+    private var scannerRetired = false
 
     private fun obtainBackgroundScannerLocked(): ThreadPoolExecutor {
+        check(!scannerRetired)
         backgroundScanner?.takeUnless { it.isShutdown }?.let { return it }
         return ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
             Thread(runnable, "SpeakerSoundTools-DexKit").apply { isDaemon = true }
@@ -136,14 +159,25 @@ internal object DexFeatureCache {
         }
     }
 
-    internal fun shutdownBackgroundScanner() {
+    /** 退避に失敗したときは同じワーカーの終了を再確認できるよう参照を残す。 */
+    internal fun shutdownBackgroundScanner(timeoutMs: Long = 1_000L): Boolean {
         val executor = synchronized(scanLock) {
-            val current = backgroundScanner
-            backgroundScanner = null
-            inFlightFingerprints.clear()
-            current
+            scannerRetired = true
+            pendingScans.clear()
+            backgroundScanner ?: return true
         }
-        runCatching { executor?.shutdownNow() }
+        executor.shutdownNow()
+        if (!executor.awaitStopped(timeoutMs)) return false
+        synchronized(scanLock) {
+            if (backgroundScanner === executor) backgroundScanner = null
+        }
+        return true
+    }
+
+    /** 同じクラスローダーを共有する単体テストで次世代の初期状態を再現する。 */
+    internal fun resetBackgroundScannerForTest() = synchronized(scanLock) {
+        check(backgroundScanner == null)
+        scannerRetired = false
     }
 
     internal fun obtainBackgroundScannerForTest(): ThreadPoolExecutor =
@@ -210,9 +244,9 @@ internal object DexFeatureCache {
 
     /**
      * moduleApplicationInfo ベースの 3 段ロード候補を構築する。
-     * 1. nativeLibraryDir/libdexkit.so
+     * 1. 展開済みの nativeLibraryDir/libdexkit.so
      * 2. ZipFile(sourceDir) 内の STORED エントリ sourceDir!/lib/$abi/libdexkit.so
-     * 3. System.loadLibrary("dexkit")
+     * 3. 標準の System.loadLibrary("dexkit")
      */
     internal fun resolveNativeLoadCandidates(
         nativeLibraryDir: String?,
@@ -302,38 +336,44 @@ internal object DexFeatureCache {
         target: ApkTarget,
         cacheFile: File?,
         fingerprint: String = buildFingerprint(target),
+        ignoreCache: Boolean = false,
+        scan: (ApkTarget) -> ScanMaps? = ::scanAllWithLazyBridge,
         onResolved: (ResolvedFeatures) -> Unit,
     ) {
         synchronized(scanLock) {
-            if (!inFlightFingerprints.add(fingerprint)) return
+            if (scannerRetired) return
+            // 同じ APK の解析中にセッションが再構築された場合は、最新の通知先にだけ結果を渡す。
+            if (pendingScans.put(fingerprint, onResolved) != null) return
             try {
                 val executor = obtainBackgroundScannerLocked()
                 executor.execute {
-                    try {
-                        if (Thread.currentThread().isInterrupted) return@execute
-                        val features = resolveInWorker(target, cacheFile, fingerprint) ?: return@execute
-                        if (synchronized(scanLock) { backgroundScanner !== executor }) return@execute
-                        if (Thread.currentThread().isInterrupted) return@execute
-                        onResolved(features)
-                    } finally {
-                        synchronized(scanLock) {
-                            // 退避前のワーカーが、再生成後の同じ指紋の登録を消さないようにする。
-                            if (backgroundScanner === executor) inFlightFingerprints.remove(fingerprint)
-                        }
+                    val features = runCatching {
+                        resolveInWorker(target, cacheFile, fingerprint, ignoreCache, scan)
+                    }.onFailure { logWarn("DexKit worker failed", it) }.getOrNull()
+                    val notify = synchronized(scanLock) {
+                        if (scannerRetired || backgroundScanner !== executor) return@execute
+                        pendingScans.remove(fingerprint)
                     }
+                    if (features != null && !Thread.currentThread().isInterrupted) notify?.invoke(features)
                 }
             } catch (error: Throwable) {
-                inFlightFingerprints.remove(fingerprint)
+                pendingScans.remove(fingerprint)
                 logWarn("Could not schedule DexKit scan", error)
             }
         }
     }
 
-    private fun resolveInWorker(target: ApkTarget, cacheFile: File?, fingerprint: String): ResolvedFeatures? {
-        // 先行スキャンがすでにファイルへ書き終わっていれば再スキャンを避ける。
-        if (cacheFile != null) readBundleFromFile(cacheFile, fingerprint)?.let { return it }
+    private fun resolveInWorker(
+        target: ApkTarget,
+        cacheFile: File?,
+        fingerprint: String,
+        ignoreCache: Boolean,
+        scan: (ApkTarget) -> ScanMaps?,
+    ): ResolvedFeatures? {
+        // フックに失敗したキャッシュは再利用しない。
+        if (!ignoreCache && cacheFile != null) readBundleFromFile(cacheFile, fingerprint)?.let { return it }
         if (Thread.currentThread().isInterrupted) return null
-        val scanned = scanAllWithLazyBridge(target) ?: return null
+        val scanned = scan(target) ?: return null
         if (Thread.currentThread().isInterrupted) return null
         if (cacheFile != null) {
             writeBundleToFile(cacheFile, fingerprint, scanned.speakerMap, scanned.profileMap)
@@ -346,7 +386,8 @@ internal object DexFeatureCache {
      * モジュールアプリ側（SoundToolsApp）から対象 Dolby UI を事前スキャンし、
      * RemotePreferences へ同期 commit() でキャッシュを書き込む。
      */
-    internal fun warmupFromApp(context: Context, service: XposedService): Boolean {
+    internal fun warmupFromApp(context: Context, service: XposedService, isCurrent: () -> Boolean): Boolean {
+        if (!isCurrent()) return false
         configureModule(context.applicationInfo)
         val pkgInfo = runCatching {
             context.packageManager.getPackageInfo(DOLBY_UI, PackageManager.PackageInfoFlags.of(0L))
@@ -362,7 +403,9 @@ internal object DexFeatureCache {
         val prefs = runCatching { service.getRemotePreferences(PREFS_NAME) }.getOrNull() ?: return false
         if (readBundleFromPrefs(prefs, fingerprint) != null) return true
 
+        if (Thread.currentThread().isInterrupted || !isCurrent()) return false
         val scanned = scanAllWithLazyBridge(target) ?: return false
+        if (Thread.currentThread().isInterrupted || !isCurrent()) return false
         val committed = runCatching {
             prefs.edit()
                 .putString(KEY_FINGERPRINT, fingerprint)
@@ -381,15 +424,17 @@ internal object DexFeatureCache {
     internal fun encodeMap(values: Map<String, String>): String =
         values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
 
-    internal fun decodeMap(raw: String?): Map<String, String>? {
+    internal fun decodeMap(raw: String?, requiredKeys: Set<String>): Map<String, String>? {
         if (raw.isNullOrBlank()) return null
         val out = LinkedHashMap<String, String>()
         for (line in raw.lineSequence()) {
             val idx = line.indexOf('=')
-            if (idx <= 0) continue
-            out[line.substring(0, idx)] = line.substring(idx + 1)
+            if (idx <= 0) return null
+            val key = line.substring(0, idx)
+            val value = line.substring(idx + 1)
+            if (value.isBlank() || out.put(key, value) != null) return null
         }
-        return out.takeIf { it.isNotEmpty() }
+        return out.takeIf { it.keys.containsAll(requiredKeys) }
     }
 
     internal fun readBundleFromFile(file: File, expectedFingerprint: String): ResolvedFeatures? {
@@ -398,8 +443,8 @@ internal object DexFeatureCache {
             val props = Properties()
             FileInputStream(file).use { props.load(it) }
             if (props.getProperty(KEY_FINGERPRINT) != expectedFingerprint) return null
-            val speakerMap = decodeMap(props.getProperty(KEY_SPEAKER_DATA)) ?: return null
-            val profileMap = decodeMap(props.getProperty(KEY_PROFILES_DATA)) ?: return null
+            val speakerMap = decodeMap(props.getProperty(KEY_SPEAKER_DATA), speakerKeys) ?: return null
+            val profileMap = decodeMap(props.getProperty(KEY_PROFILES_DATA), profileKeys) ?: return null
             toResolvedFeatures(speakerMap, profileMap, fromCache = true)
         }.onFailure { error ->
             logWarn("DexKit cache read failed: ${file.path}", error)
@@ -442,23 +487,25 @@ internal object DexFeatureCache {
     internal fun readBundleFromPrefs(prefs: SharedPreferences, expectedFingerprint: String): ResolvedFeatures? =
         runCatching {
             if (prefs.getString(KEY_FINGERPRINT, null) != expectedFingerprint) return null
-            val speakerMap = decodeMap(prefs.getString(KEY_SPEAKER_DATA, null)) ?: return null
-            val profileMap = decodeMap(prefs.getString(KEY_PROFILES_DATA, null)) ?: return null
+            val speakerMap = decodeMap(prefs.getString(KEY_SPEAKER_DATA, null), speakerKeys) ?: return null
+            val profileMap = decodeMap(prefs.getString(KEY_PROFILES_DATA, null), profileKeys) ?: return null
             toResolvedFeatures(speakerMap, profileMap, fromCache = true)
         }.getOrNull()
 
-    private data class ScanMaps(
+    internal data class ScanMaps(
         val speakerMap: Map<String, String>,
         val profileMap: Map<String, String>,
     )
 
-    private fun scanAllWithLazyBridge(target: ApkTarget): ScanMaps? {
+    internal fun scanAllWithLazyBridge(target: ApkTarget): ScanMaps? {
         if (target.sourceDir.isBlank()) return null
         return runCatching {
             ensureNativeLoaded()
             LazyBridge(target.sourceDir).use { lazyBridge ->
                 val bridge = lazyBridge.obtain()
+                if (Thread.currentThread().isInterrupted) return null
                 val speakerMap = scanSpeakerToggle(bridge, defaultSpeakerToggle())
+                if (Thread.currentThread().isInterrupted) return null
                 val profileMap = scanAdvancedProfiles(bridge, defaultAdvancedProfiles())
                 ScanMaps(speakerMap, profileMap)
             }

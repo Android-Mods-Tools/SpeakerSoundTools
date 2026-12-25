@@ -9,6 +9,7 @@
     <string name="vector_connected">Vectorに接続済み</string>
     <string name="dolby_ui_absent">対応するDolby Atmos設定アプリが見つかりません。</string>
     <string name="section_speaker">本体スピーカー</string>
+    <string name="controls_pending">Vector に接続すると、保存済みの設定が表示されます。</string>
     <string name="controls_unavailable">下の設定は現在操作できません。スイッチの位置は保存済みの設定で、有効な機能を示すものではありません。</string>
     <string name="saving">保存中…</string>
     <string name="save_failed">保存できませんでした。Vectorの接続を確認してください。</string>
@@ -17,7 +18,7 @@
     <string name="crash_guard_blocked">クラッシュ保護によりフックが停止中です。下から解除してください。</string>
     <string name="crash_guard_reset">クラッシュ保護を解除</string>
     <string name="crash_guard_reset_title">クラッシュ保護を解除しますか？</string>
-    <string name="crash_guard_reset_message">ブロック状態を解除し、次回の Dolby Atmos 設定起動時にフックを再有効化します。</string>
+    <string name="crash_guard_reset_message">ブロックを解除します。Dolby Atmos 設定が起動中なら、すぐにフックの再開を試みます。</string>
     <string name="crash_guard_reset_confirm">解除</string>
-    <string name="crash_guard_reset_done">クラッシュ保護を解除しました。Dolby Atmos 設定を開き直すと反映されます。</string>
+    <string name="crash_guard_reset_done">クラッシュ保護を解除しました。反映されない場合は Dolby Atmos 設定を開き直してください。</string>
 </resources>

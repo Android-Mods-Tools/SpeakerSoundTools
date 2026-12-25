@@ -18,7 +18,7 @@ An Xposed module that lets you toggle **Use audio effects** in the stock Dolby A
 
 - **Cache warm-up** — When Speaker Sound Tools connects to Vector, it uses DexKit in the background to identify hook targets for each feature in the Dolby Atmos settings app. It saves the results for each combination of target APK and module version and reuses them on subsequent launches to avoid repeated scans.
 - **Crash protection** — The module automatically pauses its hooks if the Dolby Atmos settings app repeatedly fails to start. Speaker Sound Tools receives the protection status from the settings app through the Direct Boot–aware `GuardStatusProvider` and displays a warning while hooks are paused.
-- **Resuming hooks** — In Speaker Sound Tools, tap **Reset crash protection**, select **Reset** to confirm, then reopen the Dolby Atmos settings app. Updating the module, the Dolby Atmos settings app, or the OS build also clears the block automatically.
+- **Resuming hooks** — In Speaker Sound Tools, tap **Reset crash protection**, then select **Reset** to confirm. If Dolby Atmos settings is running, the module tries to resume hooks immediately. Reopen the settings screen if needed. Updating the module, the Dolby Atmos settings app, or the OS build also clears the block automatically.
 
 ## Compatibility and license
 

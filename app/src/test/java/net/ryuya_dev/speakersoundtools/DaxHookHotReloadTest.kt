@@ -35,6 +35,7 @@ class DaxHookHotReloadTest {
     private val preferences = proxy<SharedPreferences> { name, args ->
         when (name) {
             "getLong", "getBoolean", "getString" -> args?.get(1)
+            "registerOnSharedPreferenceChangeListener", "unregisterOnSharedPreferenceChangeListener" -> null
             else -> error("想定外の設定操作です: $name")
         }
     }
@@ -57,8 +58,12 @@ class DaxHookHotReloadTest {
 
     @After
     fun shutdownWorkers() {
-        hook.currentHealthSchedulerForTest()?.shutdownNow()
-        DexFeatureCache.shutdownBackgroundScanner()
+        hook.currentHealthSchedulerForTest()?.let {
+            it.shutdownNow()
+            assertTrue(it.awaitTermination(5, TimeUnit.SECONDS))
+        }
+        assertTrue(DexFeatureCache.shutdownBackgroundScanner())
+        DexFeatureCache.resetBackgroundScannerForTest()
     }
 
     private inline fun <reified T : Any> proxy(crossinline call: (String, Array<out Any?>?) -> Any?): T =
@@ -106,7 +111,7 @@ class DaxHookHotReloadTest {
             if (name == CONFIG) error("設定を開けません")
             preferences
         }
-        hook.onHotReloaded(reloaded(loader))
+        hook.onHotReloaded(reloaded(arrayOf(loader, null, null, 0L, tempFolder.root.path)))
 
         assertTrue(CONFIG in requestedPrefs)
         assertTrue(loader.requestedClasses.isEmpty())
@@ -115,7 +120,7 @@ class DaxHookHotReloadTest {
 
     @Test
     fun failedFirstInstallWithoutApkReleasesAllOldHooksWithoutStartingScanner() {
-        hook.onHotReloaded(reloaded(arrayOf(loader, null)))
+        hook.onHotReloaded(reloaded(arrayOf(loader, null, null, 0L, tempFolder.root.path)))
 
         assertEquals(listOf(DexFeatureCache.defaultSpeakerToggle().providerClass), loader.requestedClasses)
         assertNull(DexFeatureCache.currentBackgroundScannerForTest())
@@ -123,16 +128,44 @@ class DaxHookHotReloadTest {
     }
 
     @Test
-    fun failedInstallWithCachedSymbolsReleasesOldHooksWithoutRescanning() {
+    fun legacyLoaderWaitsForStorageBeforeCheckingCrashGuard() {
+        hook.onHotReloaded(reloaded(loader))
+        assertFalse(CONFIG in requestedPrefs)
+        assertTrue(loader.requestedClasses.isEmpty())
+        assertEquals(listOf(0, 1, 2), released)
+        val scheduler = checkNotNull(hook.currentHealthSchedulerForTest())
+        assertTrue(hook.onHotReloading(reloading()))
+        assertTrue(scheduler.isTerminated)
+    }
+
+    @Test
+    fun failedInstallWithCachedSymbolsTriesDefaultsAndRescans() {
         val dataDir = tempFolder.root.path
         val storage = checkNotNull(CrashGuard.hostStorageDir(dataDir, null))
         val target = DexFeatureCache.ApkTarget("base.apk", listOf("split.apk"), 42L)
-        writeCache(DexFeatureCache.buildFingerprint(target), storage)
+        val fingerprint = DexFeatureCache.buildFingerprint(target)
+        val cache = writeCache(fingerprint, storage)
+        var scans = 0
+        hook.mainThreadPoster = { it.run() }
+        hook.dexScan = {
+            scans++
+            DexFeatureCache.ScanMaps(
+                DexFeatureCache.speakerKeys.associateWith { it } + ("providerClass" to "rescanned.Provider"),
+                DexFeatureCache.profileKeys.associateWith { it },
+            )
+        }
         val state = arrayOf(loader, target.sourceDir, target.splitSourceDirs.toTypedArray(), 42L, dataDir, null)
         hook.onHotReloaded(reloaded(state))
 
-        assertEquals(listOf("cached.Provider"), loader.requestedClasses)
-        assertNull(DexFeatureCache.currentBackgroundScannerForTest())
+        val scanner = checkNotNull(DexFeatureCache.currentBackgroundScannerForTest())
+        scanner.submit {}.get(5, TimeUnit.SECONDS)
+        assertEquals(1, scans)
+        assertEquals(
+            listOf("cached.Provider", DexFeatureCache.defaultSpeakerToggle().providerClass, "rescanned.Provider"),
+            loader.requestedClasses,
+        )
+        val refreshed = checkNotNull(DexFeatureCache.readBundleFromFile(cache, fingerprint))
+        assertEquals("rescanned.Provider", refreshed.speakerToggle.providerClass)
         assertEquals(listOf(0, 1, 2), released)
     }
 
@@ -153,6 +186,7 @@ class DaxHookHotReloadTest {
             moduleVersion = BuildConfig.VERSION_CODE,
             osFingerprint = CrashGuard.safeBuildFingerprint(),
             blocked = true,
+            strikes = CrashGuard.MAX_STRIKES,
             pendingExitPid = pendingExitPid,
             provisionalStrikeAdded = pendingExitPid > 0,
         )
@@ -168,11 +202,15 @@ class DaxHookHotReloadTest {
     @Test
     fun throwingLegacyCleanupStillReleasesAllOldHooks() {
         val failure = IllegalStateException("旧セッションの停止に失敗しました")
-        val state = arrayOf(loader, null, null, null, null, null, Runnable { throw failure })
-        val thrown = assertThrows(IllegalStateException::class.java) {
-            hook.onHotReloaded(reloaded(state))
-        }
-        assertSame(failure, thrown)
+        var attempted = false
+        val state = arrayOf(loader, null, null, 0L, tempFolder.root.path, null, Runnable {
+            attempted = true
+            throw failure
+        })
+        hook.onHotReloaded(reloaded(state))
+        assertTrue(attempted)
+        assertTrue(CONFIG in requestedPrefs)
+        assertEquals(listOf(DexFeatureCache.defaultSpeakerToggle().providerClass), loader.requestedClasses)
         assertEquals(listOf(0, 1, 2), released)
     }
 
@@ -197,7 +235,7 @@ class DaxHookHotReloadTest {
         hook.processNameProvider = { "com.dolby.daxservice" }
         val scheduler = checkNotNull(hook.ensureHealthSchedulerForTest())
         assertTrue(hook.onHotReloading(reloading { error("旧サービスの退避情報は不要です") }))
-        assertTrue(scheduler.isShutdown)
+        assertTrue(scheduler.isTerminated)
         assertNull(hook.ensureHealthSchedulerForTest())
     }
 
@@ -229,20 +267,133 @@ class DaxHookHotReloadTest {
         assertTrue(hook.onHotReloading(reloading { saved = it }))
 
         val state = saved as Array<*>
-        assertEquals(7, state.size)
+        assertEquals(6, state.size)
         assertSame(loader, state.first())
-        assertTrue(state.last() is Runnable)
-        assertTrue(hook.hotReloadGateForTest().isRetired)
-        assertTrue(scheduler.isShutdown)
+        assertTrue(state[1] is String && state[3] is Long && state[4] is String && state[5] is String)
+        assertEquals(Array<String>::class.java, state[2]?.javaClass)
+        assertFalse(state.any { it is Runnable })
+        assertTrue(hook.hotReloadGateForTest().isFullyRetired)
+        assertTrue(scheduler.isTerminated)
         val interrupted = worker.get(5, TimeUnit.SECONDS)
         assertEquals("SpeakerSoundTools-Health", interrupted.name)
         assertTrue(interrupted.isDaemon)
         assertNull(hook.currentHealthSchedulerForTest())
         assertNull(hook.ensureHealthSchedulerForTest())
-        assertTrue(scanner.isShutdown)
+        assertTrue(scanner.isTerminated)
         assertNull(DexFeatureCache.currentBackgroundScannerForTest())
-        (state.last() as Runnable).run()
-        assertNull(hook.ensureHealthSchedulerForTest())
+    }
+
+    @Test
+    fun scannerIgnoringInterruptRejectsRetirementUntilItStops() = verifyRetirementTimeout(scannerBusy = true)
+
+    @Test
+    fun healthTaskIgnoringInterruptRejectsRetirementUntilItStops() = verifyRetirementTimeout(scannerBusy = false)
+
+    private fun verifyRetirementTimeout(scannerBusy: Boolean) {
+        hook.seedLoadedStateForTest(loader)
+        val scheduler = checkNotNull(hook.ensureHealthSchedulerForTest())
+        val scanner = DexFeatureCache.obtainBackgroundScannerForTest()
+        val busy = if (scannerBusy) scanner else scheduler
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        busy.execute {
+            started.countDown()
+            while (release.count > 0) {
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) break
+                } catch (_: InterruptedException) {
+                    // 割り込みが届いてもネイティブ処理が続く場合を再現する。
+                }
+            }
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertFalse(hook.onHotReloading(reloading()))
+            assertFalse(hook.hotReloadGateForTest().isFullyRetired)
+            assertTrue(busy.isShutdown)
+            assertFalse(busy.isTerminated)
+            assertNull(hook.ensureHealthSchedulerForTest())
+        } finally {
+            release.countDown()
+        }
+        var retryState: Any? = null
+        assertTrue(hook.onHotReloading(reloading { retryState = it }))
+        assertSame(loader, (retryState as Array<*>).first())
+        assertTrue(scheduler.isTerminated)
+        assertTrue(scanner.isTerminated)
+        assertTrue(hook.hotReloadGateForTest().isFullyRetired)
+    }
+
+    @Test
+    fun resetListenerRestartsSameProcessOnlyForNewEpoch() {
+        var epoch = 14L
+        var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+        val remote = proxy<SharedPreferences> { name, args ->
+            when (name) {
+                "getLong" -> epoch
+                "registerOnSharedPreferenceChangeListener" -> {
+                    listener = args?.first() as SharedPreferences.OnSharedPreferenceChangeListener
+                    null
+                }
+                "unregisterOnSharedPreferenceChangeListener" -> {
+                    assertSame(listener, args?.first())
+                    listener = null
+                    null
+                }
+                else -> error("想定外の設定操作です")
+            }
+        }
+        hook.remotePreferencesProvider = { name ->
+            requestedPrefs.add(name)
+            if (name == CrashGuard.PREFS_NAME) remote else preferences
+        }
+        hook.mainThreadPoster = { it.run() }
+        val file = checkNotNull(CrashGuard.hostStateFile(tempFolder.root.path, null))
+        val blocked = CrashGuard.State(
+            moduleVersion = BuildConfig.VERSION_CODE, osFingerprint = CrashGuard.safeBuildFingerprint(),
+            blocked = true, strikes = CrashGuard.MAX_STRIKES, resetEpoch = epoch,
+        )
+        assertTrue(CrashGuard.writeState(file, blocked))
+        hook.onHotReloaded(reloaded(arrayOf(loader, null, null, 0L, tempFolder.root.path)))
+        val registered = checkNotNull(listener)
+        registered.onSharedPreferenceChanged(remote, CrashGuard.KEY_RESET_EPOCH)
+        assertFalse(CONFIG in requestedPrefs)
+        epoch++
+        registered.onSharedPreferenceChanged(remote, CrashGuard.KEY_RESET_EPOCH)
+        assertNull(listener)
+        assertFalse(CrashGuard.readState(file).blocked)
+        assertEquals(epoch, CrashGuard.readState(file).resetEpoch)
+        assertTrue(hook.onHotReloading(reloading()))
+        epoch++
+        registered.onSharedPreferenceChanged(remote, CrashGuard.KEY_RESET_EPOCH)
+        assertEquals(1, requestedPrefs.count { it == CONFIG })
+    }
+
+    @Test
+    fun listenerRemovalIsRequiredAndRetried() {
+        var attempts = 0
+        val remote = proxy<SharedPreferences> { name, _ ->
+            when (name) {
+                "getLong" -> 0L
+                "registerOnSharedPreferenceChangeListener" -> null
+                "unregisterOnSharedPreferenceChangeListener" -> {
+                    if (++attempts == 1) error("解除に失敗しました")
+                    null
+                }
+                else -> error("想定外の設定操作です")
+            }
+        }
+        hook.remotePreferencesProvider = { remote }
+        val file = checkNotNull(CrashGuard.hostStateFile(tempFolder.root.path, null))
+        val state = CrashGuard.State(
+            moduleVersion = BuildConfig.VERSION_CODE, osFingerprint = CrashGuard.safeBuildFingerprint(),
+            blocked = true, strikes = CrashGuard.MAX_STRIKES,
+        )
+        assertTrue(CrashGuard.writeState(file, state))
+        hook.onHotReloaded(reloaded(arrayOf(loader, null, null, 0L, tempFolder.root.path)))
+        assertFalse(hook.onHotReloading(reloading()))
+        assertTrue(hook.onHotReloading(reloading()))
+        assertEquals(2, attempts)
     }
 
     @Test
@@ -265,7 +416,7 @@ class DaxHookHotReloadTest {
         assertSame(scheduler, hook.ensureHealthSchedulerForTest())
         assertTrue(hook.onHotReloading(param))
         assertEquals(1, saves)
-        assertTrue(scheduler.isShutdown)
+        assertTrue(scheduler.isTerminated)
     }
 
     @Test
@@ -280,8 +431,8 @@ class DaxHookHotReloadTest {
         assertFalse(scheduler.isShutdown)
         assertFalse(scanner.isShutdown)
         assertTrue(hook.onHotReloading(reloading()))
-        assertTrue(scheduler.isShutdown)
-        assertTrue(scanner.isShutdown)
+        assertTrue(scheduler.isTerminated)
+        assertTrue(scanner.isTerminated)
     }
 
     private fun writeCache(fingerprint: String, directory: File = tempFolder.root): File {
@@ -289,8 +440,8 @@ class DaxHookHotReloadTest {
         val written = DexFeatureCache.writeBundleToFile(
             file,
             fingerprint,
-            mapOf("providerClass" to "cached.Provider"),
-            mapOf("presetsClass" to "cached.Presets"),
+            DexFeatureCache.speakerKeys.associateWith { it } + ("providerClass" to "cached.Provider"),
+            DexFeatureCache.profileKeys.associateWith { it } + ("presetsClass" to "cached.Presets"),
         )
         assertTrue(written)
         return file
@@ -324,11 +475,12 @@ class DaxHookHotReloadTest {
             DexFeatureCache.resolveAllInBackground(target, file, fingerprint) { discarded.complete(it) }
         }
         assertEquals(1, first.queue.size)
-        DexFeatureCache.shutdownBackgroundScanner()
-        assertTrue(first.isShutdown)
-        assertTrue(first.awaitTermination(5, TimeUnit.SECONDS))
+        assertTrue(DexFeatureCache.shutdownBackgroundScanner())
+        assertTrue(first.isTerminated)
+        DexFeatureCache.resolveAllInBackground(target, file, fingerprint) { discarded.complete(it) }
         assertFalse(discarded.isDone)
         assertNull(DexFeatureCache.currentBackgroundScannerForTest())
+        DexFeatureCache.resetBackgroundScannerForTest()
 
         val result = CompletableFuture<DexFeatureCache.ResolvedFeatures>()
         DexFeatureCache.resolveAllInBackground(target, file, fingerprint) { result.complete(it) }
@@ -341,6 +493,33 @@ class DaxHookHotReloadTest {
         val worker = next.submit<Thread> { Thread.currentThread() }.get(5, TimeUnit.SECONDS)
         assertEquals("SpeakerSoundTools-DexKit", worker.name)
         assertTrue(worker.isDaemon)
+    }
+
+    @Test
+    fun rebuiltSessionReceivesPendingScanWithoutDuplicatingWork() {
+        val target = DexFeatureCache.ApkTarget("base.apk")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stale = CompletableFuture<DexFeatureCache.ResolvedFeatures>()
+        val latest = CompletableFuture<DexFeatureCache.ResolvedFeatures>()
+        DexFeatureCache.resolveAllInBackground(target, null, scan = {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            DexFeatureCache.ScanMaps(
+                DexFeatureCache.speakerKeys.associateWith { it },
+                DexFeatureCache.profileKeys.associateWith { it },
+            )
+        }) { stale.complete(it) }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            DexFeatureCache.resolveAllInBackground(target, null, scan = {
+                error("同じ指紋の解析が重複しました")
+            }) { latest.complete(it) }
+        } finally {
+            release.countDown()
+        }
+        assertFalse(latest.get(5, TimeUnit.SECONDS).fromCache)
+        assertFalse(stale.isDone)
     }
 
     @Test

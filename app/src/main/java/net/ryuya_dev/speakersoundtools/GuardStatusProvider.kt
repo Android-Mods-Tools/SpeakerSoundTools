@@ -26,16 +26,12 @@ class GuardStatusProvider : ContentProvider() {
             throw SecurityException("Unauthorized caller uid=${Binder.getCallingUid()}")
         }
         if (method != METHOD_REPORT || extras == null) return null
-        val reported = CrashGuard.State(
-            moduleVersion = extras.getInt(KEY_MODULE_VERSION, 0),
-            hostVersionCode = extras.getLong(KEY_HOST_VERSION_CODE, 0L),
-            osFingerprint = extras.getString(KEY_OS_FINGERPRINT, "") ?: "",
-            strikes = extras.getInt(KEY_STRIKES, 0),
-            inProgress = extras.getBoolean(KEY_IN_PROGRESS, false),
-            blocked = extras.getBoolean(KEY_BLOCKED, false),
-            resetEpoch = extras.getLong(KEY_RESET_EPOCH, 0L),
-        )
-        val saved = GuardStatusStore.saveReportedState(ctx, reported)
+        @Suppress("DEPRECATION")
+        val reported = runCatching {
+            decodeReport { key -> if (extras.containsKey(key)) extras.get(key) else null }
+        }.getOrNull()
+        val saved = reported != null && GuardStatusStore.saveReportedState(ctx, reported)
+        if (saved) (ctx.applicationContext as? SoundToolsApp)?.onGuardStatusReported()
         return Bundle().apply { putBoolean(KEY_OK, saved) }
     }
 
@@ -74,6 +70,25 @@ class GuardStatusProvider : ContentProvider() {
         internal const val KEY_OK = "ok"
         private const val PER_USER_RANGE = 100_000
 
+        /** 型の違いや欠落を既定値で埋めると、保存済みのブロックを誤って解除してしまう。 */
+        internal fun decodeReport(value: (String) -> Any?): CrashGuard.State? {
+            val state = CrashGuard.State(
+                moduleVersion = value(KEY_MODULE_VERSION) as? Int ?: return null,
+                hostVersionCode = value(KEY_HOST_VERSION_CODE) as? Long ?: return null,
+                osFingerprint = value(KEY_OS_FINGERPRINT) as? String ?: return null,
+                strikes = value(KEY_STRIKES) as? Int ?: return null,
+                inProgress = value(KEY_IN_PROGRESS) as? Boolean ?: return null,
+                blocked = value(KEY_BLOCKED) as? Boolean ?: return null,
+                resetEpoch = value(KEY_RESET_EPOCH) as? Long ?: return null,
+            )
+            return state.takeIf {
+                it.moduleVersion == BuildConfig.VERSION_CODE && it.hostVersionCode >= 0L &&
+                    it.osFingerprint.isNotBlank() && it.resetEpoch >= 0L &&
+                    it.strikes in 0..CrashGuard.MAX_STRIKES &&
+                    it.blocked == (it.strikes == CrashGuard.MAX_STRIKES) && !(it.blocked && it.inProgress)
+            }
+        }
+
         /** 呼び出し元 UID が自アプリまたは対象 Dolby UI の appId と一致するか検証する。 */
         internal fun isAuthorizedUid(callingUid: Int, myUid: Int, allowedPackageUid: Int?): Boolean {
             if (callingUid == myUid) return true
@@ -102,8 +117,9 @@ class GuardStatusProvider : ContentProvider() {
                 }
                 val uri = Uri.parse("content://$AUTHORITY")
                 val client = context.contentResolver.acquireUnstableContentProviderClient(uri)
-                    ?: return
-                client.use { it.call(METHOD_REPORT, null, extras) }
+                    ?: error("保護状態の報告先を取得できません")
+                val result = client.use { it.call(METHOD_REPORT, null, extras) }
+                check(result?.getBoolean(KEY_OK, false) == true) { "保護状態が保存されませんでした" }
             }.onFailure { error ->
                 runCatching { Log.w(TAG, "GuardStatusProvider report skipped: ${error.javaClass.simpleName}") }
             }
@@ -125,8 +141,10 @@ internal object GuardStatusStore {
         saveToPrefs(prefs(context), state)
 
     /** テスト可能な SharedPreferences への同期保存処理。 */
+    @Synchronized
     internal fun saveToPrefs(prefs: SharedPreferences, state: CrashGuard.State): Boolean =
         runCatching {
+            if (prefs.getLong(GuardStatusProvider.KEY_RESET_EPOCH, 0L) > state.resetEpoch) return false
             prefs.edit()
                 .putInt(GuardStatusProvider.KEY_MODULE_VERSION, state.moduleVersion)
                 .putLong(GuardStatusProvider.KEY_HOST_VERSION_CODE, state.hostVersionCode)
@@ -143,6 +161,7 @@ internal object GuardStatusStore {
         readFromPrefs(prefs(context))
 
     /** テスト可能な SharedPreferences からの読み出し処理。 */
+    @Synchronized
     internal fun readFromPrefs(prefs: SharedPreferences): CrashGuard.State =
         CrashGuard.State(
             moduleVersion = prefs.getInt(GuardStatusProvider.KEY_MODULE_VERSION, 0),
@@ -155,9 +174,13 @@ internal object GuardStatusStore {
         )
 
     /** GUI で手動リセットされた際に、ローカルのブロック表示状態を同期更新する。 */
+    @Synchronized
     internal fun recordManualReset(context: Context, resetEpoch: Long): Boolean =
         runCatching {
-            prefs(context).edit()
+            val local = prefs(context)
+            // ホストが先に同じエポックの再開結果を報告していれば、その結果を優先する。
+            if (local.getLong(GuardStatusProvider.KEY_RESET_EPOCH, 0L) >= resetEpoch) return true
+            local.edit()
                 .putBoolean(GuardStatusProvider.KEY_BLOCKED, false)
                 .putBoolean(GuardStatusProvider.KEY_IN_PROGRESS, false)
                 .putInt(GuardStatusProvider.KEY_STRIKES, 0)
