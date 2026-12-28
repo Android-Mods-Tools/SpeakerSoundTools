@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">Amplía los ajustes originales de Dolby Atmos.</string>
+    <string name="allow_speaker_toggle">Permitir activar o desactivar Dolby en el altavoz integrado</string>
+    <string name="allow_speaker_toggle_hint">Te permite activar o desactivar Dolby en los ajustes originales mientras usas el altavoz integrado.</string>
+    <string name="show_advanced_profiles">Mantener perfil Personalizado</string>
+    <string name="advanced_profiles_hint">Conserva el perfil Personalizado elegido cuando se cargan los valores predeterminados del altavoz integrado.</string>
+    <string name="vector_required">Activa Speaker Sound Tools en Vector y añade la aplicación de ajustes de Dolby Atmos a su ámbito.</string>
+    <string name="vector_connected">Conectado a Vector</string>
+    <string name="dolby_ui_absent">No se encontró una aplicación de ajustes de Dolby Atmos compatible en este dispositivo.</string>
+    <string name="section_speaker">Altavoz integrado</string>
+    <string name="controls_pending">Los ajustes guardados aparecerán cuando Vector se conecte.</string>
+    <string name="controls_unavailable">Los controles de abajo no están disponibles. Las posiciones de los interruptores muestran preferencias guardadas, no funciones activas.</string>
+    <string name="saving">Guardando…</string>
+    <string name="save_failed">No se pudo guardar. Comprueba la conexión con Vector.</string>
+    <string name="section_crash_guard">Protección contra fallos</string>
+    <string name="crash_guard_hint">Pausa automáticamente los hooks de Dolby Atmos tras fallos repetidos al iniciar. Puedes quitar el bloqueo aquí.</string>
+    <string name="crash_guard_blocked">Hooks pausados por protección contra fallos. Restablece abajo para volver a activarlos.</string>
+    <string name="crash_guard_reset">Restablecer protección contra fallos</string>
+    <string name="crash_guard_reset_title">¿Restablecer protección contra fallos?</string>
+    <string name="crash_guard_reset_message">Quita el bloqueo e intenta reanudar los hooks de inmediato si los ajustes de Dolby Atmos están abiertos.</string>
+    <string name="crash_guard_reset_confirm">Restablecer</string>
+    <string name="crash_guard_reset_done">Protección contra fallos restablecida. Vuelve a abrir los ajustes de Dolby Atmos si es necesario.</string>
+</resources>

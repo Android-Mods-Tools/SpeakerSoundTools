@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">Расширяет стандартные настройки Dolby Atmos.</string>
+    <string name="allow_speaker_toggle">Разрешить переключатель Dolby для встроенного динамика</string>
+    <string name="allow_speaker_toggle_hint">Позволяет включать и отключать Dolby в стандартных настройках при использовании встроенного динамика.</string>
+    <string name="show_advanced_profiles">Сохранять пользовательский профиль</string>
+    <string name="advanced_profiles_hint">Сохраняет выбранный пользовательский профиль при загрузке стандартных параметров встроенного динамика.</string>
+    <string name="vector_required">Включите Speaker Sound Tools в Vector и добавьте приложение настроек Dolby Atmos в его область действия.</string>
+    <string name="vector_connected">Подключено к Vector</string>
+    <string name="dolby_ui_absent">На этом устройстве не найдено совместимое приложение настроек Dolby Atmos.</string>
+    <string name="section_speaker">Встроенный динамик</string>
+    <string name="controls_pending">Сохранённые настройки появятся после подключения к Vector.</string>
+    <string name="controls_unavailable">Элементы управления ниже недоступны. Положения переключателей отражают сохранённые настройки, а не активные функции.</string>
+    <string name="saving">Сохранение…</string>
+    <string name="save_failed">Не удалось сохранить. Проверьте подключение к Vector.</string>
+    <string name="section_crash_guard">Защита от сбоев</string>
+    <string name="crash_guard_hint">Автоматически приостанавливает хуки Dolby Atmos после повторяющихся сбоев запуска. Блокировку можно снять здесь.</string>
+    <string name="crash_guard_blocked">Хуки приостановлены защитой от сбоев. Сбросьте ниже, чтобы включить снова.</string>
+    <string name="crash_guard_reset">Сбросить защиту от сбоев</string>
+    <string name="crash_guard_reset_title">Сбросить защиту от сбоев?</string>
+    <string name="crash_guard_reset_message">Снимает блокировку и пытается сразу возобновить хуки, если настройки Dolby Atmos запущены.</string>
+    <string name="crash_guard_reset_confirm">Сбросить</string>
+    <string name="crash_guard_reset_done">Защита от сбоев сброшена. При необходимости откройте настройки Dolby Atmos заново.</string>
+</resources>

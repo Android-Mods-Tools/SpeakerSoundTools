@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_documents_title">開放原始碼授權條款</string>
+    <string name="license_project_title">應用程式授權條款</string>
+    <string name="license_component_notice">第三方聲明</string>
+    <string name="license_cannot_read">無法開啟此授權條款。</string>
+</resources>

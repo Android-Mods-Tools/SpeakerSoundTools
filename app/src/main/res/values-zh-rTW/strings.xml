@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">擴充原廠 Dolby Atmos 設定。</string>
+    <string name="allow_speaker_toggle">允許內建喇叭切換 Dolby 開關</string>
+    <string name="allow_speaker_toggle_hint">使用內建喇叭時，可在原廠設定畫面中開啟或關閉 Dolby。</string>
+    <string name="show_advanced_profiles">保留自訂設定檔</string>
+    <string name="advanced_profiles_hint">載入內建喇叭的預設設定時，保留您選取的自訂設定檔。</string>
+    <string name="vector_required">請在 Vector 中啟用 Speaker Sound Tools，並將 Dolby Atmos 設定應用程式加入其作用域。</string>
+    <string name="vector_connected">已連線至 Vector</string>
+    <string name="dolby_ui_absent">此裝置上找不到相容的 Dolby Atmos 設定應用程式。</string>
+    <string name="section_speaker">內建喇叭</string>
+    <string name="controls_pending">連線至 Vector 後將會顯示已儲存的設定。</string>
+    <string name="controls_unavailable">下方控制項目目前無法使用。開關位置僅代表已儲存的偏好設定，並非目前生效的功能。</string>
+    <string name="saving">儲存中…</string>
+    <string name="save_failed">無法儲存。請檢查 Vector 連線。</string>
+    <string name="section_crash_guard">當機保護</string>
+    <string name="crash_guard_hint">連續啟動失敗後會自動暫停 Dolby Atmos Hook。您可以在此解除封鎖。</string>
+    <string name="crash_guard_blocked">當機保護已暫停 Hook。請點選下方按鈕重設以重新啟用。</string>
+    <string name="crash_guard_reset">重設當機保護</string>
+    <string name="crash_guard_reset_title">要重設當機保護嗎？</string>
+    <string name="crash_guard_reset_message">清除封鎖；若 Dolby Atmos 設定正在執行，將立即嘗試恢復 Hook。</string>
+    <string name="crash_guard_reset_confirm">重設</string>
+    <string name="crash_guard_reset_done">已重設當機保護。如有需要，請重新開啟 Dolby Atmos 設定。</string>
+</resources>

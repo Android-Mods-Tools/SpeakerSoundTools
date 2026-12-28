@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_back_action">Kembali</string>
+    <string name="license_app_section">Aplikasi</string>
+    <string name="license_libraries_section">Pustaka</string>
+    <string name="license_copy_action">Salin</string>
+</resources>

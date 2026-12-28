@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_documents_title">Açık kaynak lisansları</string>
+    <string name="license_project_title">Uygulama lisansı</string>
+    <string name="license_component_notice">Üçüncü taraf bildirimleri</string>
+    <string name="license_cannot_read">Bu lisans açılamadı.</string>
+</resources>

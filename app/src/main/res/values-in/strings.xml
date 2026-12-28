@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">Memperluas setelan bawaan Dolby Atmos.</string>
+    <string name="allow_speaker_toggle">Izinkan tombol Dolby pada speaker bawaan</string>
+    <string name="allow_speaker_toggle_hint">Memungkinkan Anda mengaktifkan atau menonaktifkan Dolby di setelan bawaan saat menggunakan speaker bawaan.</string>
+    <string name="show_advanced_profiles">Pertahankan profil Kustom</string>
+    <string name="advanced_profiles_hint">Mempertahankan profil Kustom pilihan Anda saat setelan bawaan speaker dimuat.</string>
+    <string name="vector_required">Aktifkan Speaker Sound Tools di Vector dan tambahkan aplikasi setelan Dolby Atmos ke cakupannya.</string>
+    <string name="vector_connected">Terhubung ke Vector</string>
+    <string name="dolby_ui_absent">Tidak ditemukan aplikasi setelan Dolby Atmos yang kompatibel di perangkat ini.</string>
+    <string name="section_speaker">Speaker bawaan</string>
+    <string name="controls_pending">Setelan tersimpan akan muncul saat Vector terhubung.</string>
+    <string name="controls_unavailable">Kontrol di bawah ini tidak tersedia. Posisi sakelar menunjukkan preferensi tersimpan, bukan fitur yang sedang aktif.</string>
+    <string name="saving">Menyimpan…</string>
+    <string name="save_failed">Tidak dapat menyimpan. Periksa koneksi Vector.</string>
+    <string name="section_crash_guard">Perlindungan crash</string>
+    <string name="crash_guard_hint">Menjeda hook Dolby Atmos secara otomatis setelah kegagalan startup berulang. Anda dapat menghapus blokir di sini.</string>
+    <string name="crash_guard_blocked">Hook dijeda oleh perlindungan crash. Reset di bawah untuk mengaktifkan kembali.</string>
+    <string name="crash_guard_reset">Reset perlindungan crash</string>
+    <string name="crash_guard_reset_title">Reset perlindungan crash?</string>
+    <string name="crash_guard_reset_message">Menghapus blokir dan mencoba melanjutkan hook segera jika setelan Dolby Atmos sedang berjalan.</string>
+    <string name="crash_guard_reset_confirm">Reset</string>
+    <string name="crash_guard_reset_done">Perlindungan crash direset. Buka kembali setelan Dolby Atmos jika diperlukan.</string>
+</resources>

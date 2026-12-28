@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_documents_title">Licenças de código aberto</string>
+    <string name="license_project_title">Licença do app</string>
+    <string name="license_component_notice">Avisos de terceiros</string>
+    <string name="license_cannot_read">Não foi possível abrir esta licença.</string>
+</resources>

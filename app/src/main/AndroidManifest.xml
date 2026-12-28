@@ -4,6 +4,7 @@
     </queries>
     <application android:name=".SoundToolsApp" android:allowBackup="false"
         android:icon="@mipmap/ic_launcher" android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_documents_title">Лицензии с открытым исходным кодом</string>
+    <string name="license_project_title">Лицензия приложения</string>
+    <string name="license_component_notice">Уведомления сторонних библиотек</string>
+    <string name="license_cannot_read">Не удалось открыть эту лицензию.</string>
+</resources>

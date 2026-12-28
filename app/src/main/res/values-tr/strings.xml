@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">Standart Dolby Atmos ayarlarını genişletir.</string>
+    <string name="allow_speaker_toggle">Dahili hoparlörde Dolby anahtarına izin ver</string>
+    <string name="allow_speaker_toggle_hint">Dahili hoparlör kullanılırken standart ayarlarda Dolby’yi açıp kapatmanıza olanak tanır.</string>
+    <string name="show_advanced_profiles">Özel profili koru</string>
+    <string name="advanced_profiles_hint">Dahili hoparlör varsayılanları yüklendiğinde seçtiğiniz Özel profili korur.</string>
+    <string name="vector_required">Vector içinde Speaker Sound Tools modülünü etkinleştirin ve Dolby Atmos ayarları uygulamasını kapsamına ekleyin.</string>
+    <string name="vector_connected">Vector’a bağlandı</string>
+    <string name="dolby_ui_absent">Bu cihazda uyumlu bir Dolby Atmos ayarları uygulaması bulunamadı.</string>
+    <string name="section_speaker">Dahili hoparlör</string>
+    <string name="controls_pending">Vector bağlandığında kayıtlı ayarlar görünecektir.</string>
+    <string name="controls_unavailable">Aşağıdaki kontroller kullanılamıyor. Anahtar konumları etkin özellikleri değil, kayıtlı tercihleri gösterir.</string>
+    <string name="saving">Kaydediliyor…</string>
+    <string name="save_failed">Kaydedilemedi. Vector bağlantısını kontrol edin.</string>
+    <string name="section_crash_guard">Çökme koruması</string>
+    <string name="crash_guard_hint">Tekrarlanan başlatma hatalarından sonra Dolby Atmos kancalarını otomatik olarak duraklatır. Engeli buradan kaldırabilirsiniz.</string>
+    <string name="crash_guard_blocked">Kancalar çökme koruması tarafından duraklatıldı. Yeniden etkinleştirmek için aşağıdan sıfırlayın.</string>
+    <string name="crash_guard_reset">Çökme korumasını sıfırla</string>
+    <string name="crash_guard_reset_title">Çökme koruması sıfırlansın mı?</string>
+    <string name="crash_guard_reset_message">Engeli kaldırır ve Dolby Atmos ayarları çalışıyorsa kancaları hemen sürdürmeyi dener.</string>
+    <string name="crash_guard_reset_confirm">Sıfırla</string>
+    <string name="crash_guard_reset_done">Çökme koruması sıfırlandı. Gerekirse Dolby Atmos ayarlarını yeniden açın.</string>
+</resources>
