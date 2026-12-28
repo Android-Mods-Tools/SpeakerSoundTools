@@ -1,6 +1,6 @@
 # Speaker Sound Tools
 
-[日本語](README.md) · English
+[日本語](README.md) · English · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 [GitHub Releases](https://github.com/Android-Mods-Tools/SpeakerSoundTools/releases) · [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager)
 
@@ -20,8 +20,16 @@ An Xposed module that lets you toggle **Use audio effects** in the stock Dolby A
 - **Crash protection** — The module automatically pauses its hooks if the Dolby Atmos settings app repeatedly fails to start. Speaker Sound Tools receives the protection status from the settings app through the Direct Boot–aware `GuardStatusProvider` and displays a warning while hooks are paused.
 - **Resuming hooks** — In Speaker Sound Tools, tap **Reset crash protection**, then select **Reset** to confirm. If Dolby Atmos settings is running, the module tries to resume hooks immediately. Reopen the settings screen if needed. Updating the module, the Dolby Atmos settings app, or the OS build also clears the block automatically.
 
+## Supported languages
+
+The app supports 10 languages:
+
+- English / 日本語 / 한국어 / 简体中文 / 繁體中文 / Русский / Português (Brasil) / Bahasa Indonesia / Türkçe / Español
+
+It supports Android 13+ per-app language settings (`locales_config.xml`), allowing you to choose the display language per app in Android Settings.
+
 ## Compatibility and license
 
 - **Tested device** — Verified on arrows Alpha M08 running Android 16. See the [implementation notes (Japanese)](docs/implementation.md) for details.
-- **Release build** — The build for `0.1.16` (`minSdk 36`, `targetSdk 36`, `compileSdk 37.2`) targets only `arm64-v8a` and includes only Japanese and English language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
+- **Release build** — Built with `minSdk 36`, `targetSdk 36`, and `compileSdk 37.2`. The APK targets only `arm64-v8a` and includes only the 10 supported language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
 - **Interface and licenses** — The app uses Material 3 and automatically applies Dynamic Color on supported devices. Tap **Open-source licenses** to view each license in full screen, then tap **Copy** to copy its text. This project is licensed under the [MIT License](LICENSE).
