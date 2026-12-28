@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_documents_title">오픈소스 라이선스</string>
+    <string name="license_project_title">앱 라이선스</string>
+    <string name="license_component_notice">제3자 고지 사항</string>
+    <string name="license_cannot_read">이 라이선스를 열 수 없습니다.</string>
+</resources>

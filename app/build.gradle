@@ -10,8 +10,8 @@ android {
         applicationId 'net.ryuya_dev.speakersoundtools'
         minSdk 36
         targetSdk 36
-        versionCode 19
-        versionName '0.1.18'
+        versionCode 20
+        versionName '0.1.19'
         ndk {
             // 64bit arm64-v8a 専用のため libdexkit.so 等の不要 ABI を除外して APK を軽量化
             abiFilters 'arm64-v8a'
@@ -26,8 +26,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     androidResources {
-        // 対応ロケール（英語・日本語）のみ保持し依存ライブラリの不要翻訳を除外
-        localeFilters += ['en', 'ja']
+        // 対応ロケール（英語・日本語・韓国語・中国語（簡体字））のみ保持し依存ライブラリの不要翻訳を除外
+        localeFilters += ['en', 'ja', 'ko', 'zh-rCN']
     }
     dependenciesInfo {
         // Play ストア向け依存メタデータを APK / Bundle に含めない

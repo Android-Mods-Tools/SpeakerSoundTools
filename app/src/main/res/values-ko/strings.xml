@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">순정 Dolby Atmos 설정을 확장합니다.</string>
+    <string name="allow_speaker_toggle">내장 스피커에서 Dolby 전환 허용</string>
+    <string name="allow_speaker_toggle_hint">내장 스피커 사용 중에도 순정 설정 화면에서 Dolby를 켜거나 끌 수 있게 합니다.</string>
+    <string name="show_advanced_profiles">사용자 지정 프로필 유지</string>
+    <string name="advanced_profiles_hint">내장 스피커 기본 설정을 불러올 때 선택한 사용자 지정 프로필을 유지합니다.</string>
+    <string name="vector_required">Vector에서 Speaker Sound Tools를 활성화하고 Dolby Atmos 설정 앱을 범위에 추가하세요.</string>
+    <string name="vector_connected">Vector에 연결됨</string>
+    <string name="dolby_ui_absent">이 기기에서 호환되는 Dolby Atmos 설정 앱을 찾을 수 없습니다.</string>
+    <string name="section_speaker">내장 스피커</string>
+    <string name="controls_pending">Vector에 연결되면 저장된 설정이 표시됩니다.</string>
+    <string name="controls_unavailable">아래 컨트롤은 현재 사용할 수 없습니다. 스위치 위치는 저장된 설정이며 현재 활성화된 기능을 의미하지 않습니다.</string>
+    <string name="saving">저장 중…</string>
+    <string name="save_failed">저장할 수 없습니다. Vector 연결을 확인하세요.</string>
+    <string name="section_crash_guard">충돌 보호</string>
+    <string name="crash_guard_hint">시작 실패가 반복되면 Dolby Atmos 훅을 자동으로 일시 중지합니다. 여기에서 차단을 해제할 수 있습니다.</string>
+    <string name="crash_guard_blocked">충돌 보호로 인해 훅이 일시 중지되었습니다. 아래에서 재설정하여 다시 활성화하세요.</string>
+    <string name="crash_guard_reset">충돌 보호 재설정</string>
+    <string name="crash_guard_reset_title">충돌 보호를 재설정할까요?</string>
+    <string name="crash_guard_reset_message">차단을 해제하며 Dolby Atmos 설정이 실행 중인 경우 즉시 훅 재개를 시도합니다.</string>
+    <string name="crash_guard_reset_confirm">재설정</string>
+    <string name="crash_guard_reset_done">충돌 보호가 재설정되었습니다. 필요하면 Dolby Atmos 설정을 다시 여세요.</string>
+</resources>

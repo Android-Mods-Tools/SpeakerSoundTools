@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Speaker Sound Tools</string>
+    <string name="subtitle">扩展原厂 Dolby Atmos 设置。</string>
+    <string name="allow_speaker_toggle">允许内置扬声器切换 Dolby 开关</string>
+    <string name="allow_speaker_toggle_hint">使用内置扬声器时，允许在原厂设置中打开或关闭 Dolby。</string>
+    <string name="show_advanced_profiles">保留自定义配置文件</string>
+    <string name="advanced_profiles_hint">加载内置扬声器默认设置时，保留您所选的自定义配置文件。</string>
+    <string name="vector_required">请在 Vector 中启用 Speaker Sound Tools，并将 Dolby Atmos 设置应用添加到作用域。</string>
+    <string name="vector_connected">已连接到 Vector</string>
+    <string name="dolby_ui_absent">此设备上未找到兼容的 Dolby Atmos 设置应用。</string>
+    <string name="section_speaker">内置扬声器</string>
+    <string name="controls_pending">连接到 Vector 后将显示已保存的设置。</string>
+    <string name="controls_unavailable">下方选项当前不可用。开关位置仅显示已保存的偏好设置，不代表功能已生效。</string>
+    <string name="saving">正在保存…</string>
+    <string name="save_failed">无法保存。请检查 Vector 连接。</string>
+    <string name="section_crash_guard">崩溃保护</string>
+    <string name="crash_guard_hint">检测到连续启动失败时会自动暂停 Dolby Atmos Hook。您可以在此清除拦截。</string>
+    <string name="crash_guard_blocked">崩溃保护已暂停 Hook。请点击下方按钮重置以重新启用。</string>
+    <string name="crash_guard_reset">重置崩溃保护</string>
+    <string name="crash_guard_reset_title">重置崩溃保护？</string>
+    <string name="crash_guard_reset_message">清除拦截；如果 Dolby Atmos 设置正在运行，将立即尝试恢复 Hook。</string>
+    <string name="crash_guard_reset_confirm">重置</string>
+    <string name="crash_guard_reset_done">崩溃保护已重置。如有需要，请重新打开 Dolby Atmos 设置。</string>
+</resources>
