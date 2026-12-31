@@ -33,3 +33,9 @@ Admite la configuración de idioma por aplicación de Android 13 y versiones pos
 - **Dispositivo probado** — Verificado en arrows Alpha M08 con Android 16. Consulta las [notas de implementación (en japonés)](implementation.md) para más detalles.
 - **Compilación de lanzamiento** — Compilada con `minSdk 36`, `targetSdk 36` y `compileSdk 37.2`. El APK está dirigido exclusivamente a `arm64-v8a` e incluye solo los recursos de los 10 idiomas compatibles. Usa R8 para reducir el código y los recursos, excluye metadatos innecesarios y almacena las bibliotecas JNI sin comprimir dentro del APK.
 - **Interfaz y licencias** — La aplicación usa Material 3 y aplica Dynamic Color automáticamente en dispositivos compatibles. Toca **Licencias de código abierto** para ver cada licencia a pantalla completa y **Copiar** para copiar su texto. Este proyecto se distribuye bajo la [MIT License](../LICENSE).
+
+## Apoya el desarrollo
+
+Si este proyecto te resulta útil, puedes apoyar mi trabajo a través de [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoya el desarrollo](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

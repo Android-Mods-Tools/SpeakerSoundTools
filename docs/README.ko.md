@@ -33,3 +33,9 @@ Android 13 이상의 앱별 언어 설정(`locales_config.xml`)을 지원하므�
 - **동작 확인 기기** — arrows Alpha M08(Android 16)에서 동작을 확인했습니다. 자세한 내용은 [구현 문서(일본어)](implementation.md)를 참고하세요.
 - **릴리스 빌드** — `minSdk 36`, `targetSdk 36`, `compileSdk 37.2`로 빌드합니다. APK는 `arm64-v8a` 전용이며 지원하는 10개 언어 리소스만 포함합니다. R8로 코드와 리소스를 축소하고 불필요한 메타데이터를 제외하며, JNI 라이브러리는 APK 내부에 비압축 상태로 저장합니다.
 - **UI 및 라이선스** — Material 3을 적용했으며 지원 기기에서는 Dynamic Color가 자동으로 적용됩니다. **오픈소스 라이선스**에서 각 라이선스를 전체 화면으로 볼 수 있고 **복사**를 탭해 본문을 복사할 수 있습니다. 이 프로젝트는 [MIT License](../LICENSE)로 배포됩니다.
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

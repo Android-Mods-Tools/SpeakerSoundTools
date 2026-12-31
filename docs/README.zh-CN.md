@@ -33,3 +33,9 @@
 - **已验证设备** — 已在 arrows Alpha M08（Android 16）上验证通过。详情请参阅[开发文档（日语）](implementation.md)。
 - **正式版构建** — 使用 `minSdk 36`、`targetSdk 36`、`compileSdk 37.2` 构建。APK 仅面向 `arm64-v8a` 架构，且仅打包所支持的 10 种语言资源。启用 R8 缩减代码与资源、移除不必要的元数据，并在 APK 中以未压缩方式存放 JNI 库。
 - **界面与许可协议** — 应用采用 Material 3 设计，在受支持的设备上会自动应用 Dynamic Color。点击**开源许可**可全屏查看各项许可协议，点击**复制**即可复制正文。本项目基于 [MIT License](../LICENSE) 开源。
+
+## 支持开发
+
+如果这个项目对你有帮助，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的开发工作。
+
+[![支持开发](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

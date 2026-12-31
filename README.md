@@ -33,3 +33,9 @@ Android 13 以降の OS「アプリの言語」設定（`locales_config.xml`）�
 - **動作確認環境**　arrows Alpha M08（Android 16）で動作を確認しています。詳細は[開発資料（日本語）](docs/implementation.md)を参照してください。
 - **リリースビルド**　`minSdk 36`、`targetSdk 36`、`compileSdk 37.2` でビルドします。APK を `arm64-v8a` 専用とし、収録言語を対応する 10 言語に絞っています。R8 でコードとリソースを縮小し、不要なメタデータを除外します。JNI ライブラリは APK 内に非圧縮で格納します。
 - **画面とライセンス**　アプリは Material 3 を採用し、対応端末では Dynamic Color を自動適用します。「オープンソースライセンス」から各ライセンスを全画面で表示し、「コピー」で本文をコピーできます。本プロジェクトは [MIT License](LICENSE) で公開しています。
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

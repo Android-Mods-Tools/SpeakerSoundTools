@@ -33,3 +33,9 @@ Mendukung pengaturan bahasa per aplikasi pada Android 13+ (`locales_config.xml`)
 - **Perangkat yang diuji** — Diverifikasi pada arrows Alpha M08 dengan Android 16. Lihat [catatan implementasi (Bahasa Jepang)](implementation.md) untuk detail lebih lanjut.
 - **Build rilis** — Dibangun dengan `minSdk 36`, `targetSdk 36`, dan `compileSdk 37.2`. APK hanya menargetkan arsitektur `arm64-v8a` dan hanya menyertakan resource untuk 10 bahasa yang didukung. Menggunakan R8 untuk memperkecil kode dan resource, menghapus metadata yang tidak diperlukan, serta menyimpan pustaka JNI tanpa kompresi di dalam APK.
 - **Antarmuka dan lisensi** — Aplikasi ini menggunakan Material 3 dan menerapkan Dynamic Color secara otomatis pada perangkat yang mendukung. Ketuk **Lisensi sumber terbuka** untuk membaca setiap lisensi dalam layar penuh, lalu ketuk **Salin** untuk menyalin teksnya. Proyek ini dirilis di bawah [MIT License](../LICENSE).
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

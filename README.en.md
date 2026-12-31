@@ -33,3 +33,9 @@ It supports Android 13+ per-app language settings (`locales_config.xml`), allowi
 - **Tested device** — Verified on arrows Alpha M08 running Android 16. See the [implementation notes (Japanese)](docs/implementation.md) for details.
 - **Release build** — Built with `minSdk 36`, `targetSdk 36`, and `compileSdk 37.2`. The APK targets only `arm64-v8a` and includes only the 10 supported language resources. It uses R8 to shrink code and resources, excludes unnecessary metadata, and stores JNI libraries uncompressed in the APK.
 - **Interface and licenses** — The app uses Material 3 and automatically applies Dynamic Color on supported devices. Tap **Open-source licenses** to view each license in full screen, then tap **Copy** to copy its text. This project is licensed under the [MIT License](LICENSE).
+
+## Support development
+
+If this project helps you, consider supporting my work on [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Support development](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

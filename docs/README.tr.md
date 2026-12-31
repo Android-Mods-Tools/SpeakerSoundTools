@@ -33,3 +33,9 @@ Android 13 ve üzeri uygulama bazlı dil ayarlarını (`locales_config.xml`) des
 - **Test edilen cihaz** — Android 16 çalıştıran arrows Alpha M08 üzerinde doğrulanmıştır. Ayrıntılar için [uygulama notlarına (Japonca)](implementation.md) bakabilirsiniz.
 - **Sürüm derlemesi** — `minSdk 36`, `targetSdk 36` ve `compileSdk 37.2` ile derlenir. APK yalnızca `arm64-v8a` mimarisini hedefler ve yalnızca desteklenen 10 dilin kaynaklarını içerir. Kod ve kaynakları küçültmek için R8 kullanılır, gereksiz meta veriler hariç tutulur ve JNI kütüphaneleri APK içinde sıkıştırılmadan saklanır.
 - **Arayüz ve lisanslar** — Uygulama Material 3 tasarımını kullanır ve desteklenen cihazlarda Dynamic Color özelliğini otomatik olarak uygular. Her lisansı tam ekranda görüntülemek için **Açık kaynak lisansları** bölümüne dokunabilir, metni kopyalamak için **Kopyala** düğmesini kullanabilirsiniz. Bu proje [MIT License](../LICENSE) ile lisanslanmıştır.
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
